@@ -1,8 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
-
 const POLL = 'https://image.pollinations.ai/prompt';
 
 function decodeBase64Url(input: string): string {
@@ -47,7 +44,10 @@ function buildPollinationsUrl(req: NextRequest): URL | null {
 export async function GET(req: NextRequest) {
   const target = buildPollinationsUrl(req);
   if (!target) {
-    return NextResponse.json({ error: 'Parâmetro p inválido ou ausente.' }, { status: 400 });
+    return NextResponse.json(
+      { error: 'Parâmetro p inválido ou ausente.' },
+      { status: 400 }
+    );
   }
 
   const dl = req.nextUrl.searchParams.get('dl') === '1';
