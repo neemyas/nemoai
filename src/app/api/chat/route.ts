@@ -138,6 +138,7 @@ async function fetchLiveContext(
     dateStyle: 'full',
     timeStyle: 'short',
   });
+  const currentYear = String(new Date().getFullYear());
   const header = `Data e hora atual (Brasília): ${nowStr}. Use pra resolver "hoje", "agora", "essa semana".`;
 
   const tavilyKey = process.env.TAVILY_API_KEY?.trim();
@@ -154,6 +155,12 @@ async function fetchLiveContext(
     };
   }
 
+  const searchQuery =
+    /\b(hoje|agora|atual|clima|temperatura)\b/i.test(query) &&
+    !query.includes(currentYear)
+      ? `${query} ${currentYear}`
+      : query;
+
   const newsy = looksNewsy(query);
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -166,7 +173,7 @@ async function fetchLiveContext(
         signal: AbortSignal.timeout(12_000),
         body: JSON.stringify({
           api_key: tavilyKey,
-          query,
+          query: searchQuery,
           max_results: 5,
           search_depth: 'basic',
           topic: newsy ? 'news' : 'general',
