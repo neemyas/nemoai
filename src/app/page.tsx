@@ -20,6 +20,7 @@ import {
   Lock,
   UserPlus,
   ImagePlus,
+  Download,
 } from 'lucide-react';
 
 type UserAccount = {
@@ -34,6 +35,7 @@ type Message = {
   role: 'user' | 'assistant';
   content: string;
   imageSrc?: string;
+  downloadUrl?: string;
   attachmentName?: string;
 };
 
@@ -66,6 +68,25 @@ function isUuid(value: string | null | undefined): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
     value
   );
+}
+
+function extractMarkdownImage(content: string): {
+  cleanText: string;
+  imageUrl?: string;
+} {
+  const match = content.match(/!\[[^\]]*\]\(([^)]+)\)/);
+  if (!match) {
+    return { cleanText: content };
+  }
+  const imageUrl = match[1]?.trim();
+  const cleanText = content.replace(match[0], '').trim();
+  return { cleanText, imageUrl: imageUrl || undefined };
+}
+
+function buildDownloadHref(imageSrc: string, downloadUrl?: string): string {
+  if (downloadUrl) return downloadUrl;
+  if (imageSrc.startsWith('data:')) return imageSrc;
+  return `${imageSrc}${imageSrc.includes('?') ? '&' : '?'}dl=1`;
 }
 
 type AttachedFile = {
@@ -148,6 +169,7 @@ export default function NemoAIPage() {
       setAuthReady(true);
     }
   }, []);
+
   useEffect(() => {
     if (!currentUser) {
       setConversations([]);
@@ -503,7 +525,8 @@ export default function NemoAIPage() {
     setAttachedFile(null);
     setSidebarOpen(false);
   }
-    async function handleSend(e?: React.FormEvent) {
+
+  async function handleSend(e?: React.FormEvent) {
     if (e) e.preventDefault();
     const rawText = input.trim();
     if ((!rawText && !attachedFile) || loading || !currentUser) return;
@@ -574,6 +597,9 @@ export default function NemoAIPage() {
     setMessages(nextMessages);
     setInput('');
     setAttachedFile(null);
+    if (mode === 'Imagem') {
+      setMode('Padrão');
+    }
     setLoading(true);
 
     if (memoryActive && rawText) {
@@ -584,106 +610,65 @@ export default function NemoAIPage() {
       const serverConvId = isUuid(currentConvId) ? currentConvId : null;
       let replyText = '';
       let generatedImageSrc: string | undefined;
+      let generatedDownloadUrl: string | undefined;
       let returnedConvId: string | undefined;
 
-      if (wantsImageGen && !isImageFile) {
-        const promptText =
-          rawText
-            .replace(
-              /^\/?(imagem|gerar imagem|crie uma imagem|gera uma imagem)[:\s-]*/i,
-              ''
-            )
-            .trim() || rawText;
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: combinedMessage,
+          messages: nextMessages,
+          conversationId: serverConvId,
+          userId: currentUser.id,
+          userEmail: currentUser.email,
+          model,
+          mode,
+          generateImage: wantsImageGen,
+          imageDataUrl: isImageFile ? currentFile?.dataUrl : undefined,
+          memoryEnabled: memoryActive,
+          memoryIndefinite: memoryActive,
+          memoryNotes: memoryActive ? memoryNotes : [],
+          file: currentFile
+            ? {
+                name: currentFile.name,
+                type: currentFile.type,
+                size: currentFile.size,
+                textContent: currentFile.textContent,
+                dataUrl: currentFile.dataUrl,
+              }
+            : undefined,
+        }),
+      });
 
-        try {
-          const imgRes = await fetch('/api/image', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              prompt: promptText,
-              conversationId: serverConvId,
-              userId: currentUser.id,
-            }),
-          });
-          if (imgRes.ok) {
-            const imgData = await imgRes.json();
-            generatedImageSrc =
-              imgData?.imageUrl ||
-              imgData?.url ||
-              imgData?.dataUrl ||
-              (imgData?.base64
-                ? `data:image/png;base64,${imgData.base64}`
-                : undefined);
-            replyText =
-              imgData?.reply ||
-              imgData?.message ||
-              (generatedImageSrc
-                ? 'Imagem gerada:'
-                : 'Não foi possível gerar a imagem.');
-            if (isUuid(imgData?.conversationId)) {
-              returnedConvId = imgData.conversationId;
-            }
-          }
-        } catch {
-          // Cai para o /api/chat abaixo se /api/image não existir
-        }
-      }
+      const data = await res.json();
 
-      if (!replyText && !generatedImageSrc) {
-        const res = await fetch('/api/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            message: combinedMessage,
-            messages: nextMessages,
-            conversationId: serverConvId,
-            userId: currentUser.id,
-            userEmail: currentUser.email,
-            model,
-            mode,
-            generateImage: wantsImageGen,
-            imageDataUrl: isImageFile ? currentFile?.dataUrl : undefined,
-            memoryEnabled: memoryActive,
-            memoryIndefinite: memoryActive,
-            memoryNotes: memoryActive ? memoryNotes : [],
-            file: currentFile
-              ? {
-                  name: currentFile.name,
-                  type: currentFile.type,
-                  size: currentFile.size,
-                  textContent: currentFile.textContent,
-                  dataUrl: currentFile.dataUrl,
-                }
-              : undefined,
-          }),
-        });
+      generatedImageSrc =
+        data?.imageUrl ||
+        data?.image ||
+        data?.dataUrl ||
+        (data?.base64 ? `data:image/png;base64,${data.base64}` : undefined);
 
-        const data = await res.json();
+      generatedDownloadUrl =
+        typeof data?.downloadUrl === 'string' ? data.downloadUrl : undefined;
 
-        generatedImageSrc =
-          data?.imageUrl ||
-          data?.image ||
-          data?.dataUrl ||
-          (data?.base64 ? `data:image/png;base64,${data.base64}` : undefined);
+      const rawReply =
+        data?.reply ||
+        data?.response ||
+        data?.message ||
+        data?.content ||
+        (generatedImageSrc ? 'Imagem gerada:' : data?.error) ||
+        'Sem resposta.';
 
-        const rawReply =
-          data?.reply ||
-          data?.response ||
-          data?.message ||
-          data?.content ||
-          (generatedImageSrc ? 'Imagem gerada:' : data?.error) ||
-          'Sem resposta.';
+      const cleanReply = String(rawReply).includes(
+        'invalid input syntax for type uuid'
+      )
+        ? 'Resposta recebida, mas o ID da conversa no banco estava em formato inválido. Tente enviar novamente.'
+        : String(rawReply);
 
-        const cleanReply = String(rawReply).includes(
-          'invalid input syntax for type uuid'
-        )
-          ? 'Resposta recebida, mas o ID da conversa no banco estava em formato inválido. Tente enviar novamente.'
-          : String(rawReply);
-
-        replyText = cleanReply;
-        if (isUuid(data?.conversationId)) {
-          returnedConvId = data.conversationId;
-        }
+      replyText = cleanReply;
+      if (isUuid(data?.conversationId)) {
+        returnedConvId = data.conversationId;
       }
 
       const finalMessages: Message[] = [
@@ -692,6 +677,7 @@ export default function NemoAIPage() {
           role: 'assistant',
           content: replyText,
           imageSrc: generatedImageSrc,
+          downloadUrl: generatedDownloadUrl,
         },
       ];
 
@@ -949,7 +935,8 @@ export default function NemoAIPage() {
           </div>
         </div>
       </aside>
-              <div className="flex-1 flex flex-col min-w-0 min-h-0">
+
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
         <header className="h-12 shrink-0 border-b border-zinc-800 bg-zinc-950 px-3 sm:px-4 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <button
@@ -1006,31 +993,56 @@ export default function NemoAIPage() {
               </div>
             )}
 
-            {messages.map((msg, idx) => (
-              <div
-                key={msg.id || idx}
-                className={`flex ${
-                  msg.role === 'user' ? 'justify-end' : 'justify-start'
-                }`}
-              >
+            {messages.map((msg, idx) => {
+              const parsed =
+                msg.role === 'assistant'
+                  ? extractMarkdownImage(msg.content)
+                  : { cleanText: msg.content, imageUrl: undefined };
+              const resolvedImage =
+                msg.imageSrc || (msg.role === 'assistant' ? parsed.imageUrl : undefined);
+              const textToShow =
+                msg.role === 'assistant' ? parsed.cleanText : msg.content;
+              const isGeneratedAssistantImage =
+                msg.role === 'assistant' && Boolean(resolvedImage);
+
+              return (
                 <div
-                  className={`max-w-[88%] sm:max-w-[75%] rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-wrap break-words space-y-2 ${
-                    msg.role === 'user'
-                      ? 'bg-emerald-500 text-zinc-950 font-medium'
-                      : 'bg-zinc-900 text-zinc-100 border border-zinc-800'
+                  key={msg.id || idx}
+                  className={`flex ${
+                    msg.role === 'user' ? 'justify-end' : 'justify-start'
                   }`}
                 >
-                  {msg.imageSrc && (
-                    <img
-                      src={msg.imageSrc}
-                      alt={msg.attachmentName || 'Imagem'}
-                      className="max-h-64 w-auto rounded-xl object-contain"
-                    />
-                  )}
-                  {msg.content && <div>{msg.content}</div>}
+                  <div
+                    className={`max-w-[88%] sm:max-w-[75%] rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-wrap break-words space-y-2 ${
+                      msg.role === 'user'
+                        ? 'bg-emerald-500 text-zinc-950 font-medium'
+                        : 'bg-zinc-900 text-zinc-100 border border-zinc-800'
+                    }`}
+                  >
+                    {resolvedImage && (
+                      <div className="space-y-2">
+                        <img
+                          src={resolvedImage}
+                          alt={msg.attachmentName || 'Imagem'}
+                          className="max-h-72 w-auto rounded-xl object-contain"
+                        />
+                        {isGeneratedAssistantImage && (
+                          <a
+                            href={buildDownloadHref(resolvedImage, msg.downloadUrl)}
+                            download="nemoai-imagem.jpg"
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-100 transition"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Baixar imagem</span>
+                          </a>
+                        )}
+                      </div>
+                    )}
+                    {textToShow && <div>{textToShow}</div>}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
 
             {loading && (
               <div className="flex justify-start">
