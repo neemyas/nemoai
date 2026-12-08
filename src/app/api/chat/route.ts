@@ -2,6 +2,15 @@ import { NextRequest, NextResponse } from 'next/server';
 import Groq from 'groq-sdk';
 import { createClient } from '@supabase/supabase-js';
 
+interface ChatMessageItem {
+  role: 'system' | 'user' | 'assistant';
+  content: string | Array<{
+    type: 'text' | 'image_url';
+    text?: string;
+    image_url?: { url: string };
+  }>;
+}
+
 const groq = new Groq({
   apiKey: process.env.GROQ_API_KEY || '',
 });
@@ -14,34 +23,36 @@ const supabaseKey =
 
 const supabase = createClient(supabaseUrl, supabaseKey);
 
-const SYSTEM_PROMPT_BASE = `Você é o NemoAI, um assistente inteligente, direto, claro e útil em português do Brasil. Ajude o usuário com programação, estudos, rotinas, textos e ideias com respostas objetivas e bem estruturadas.`;
+const SYSTEM_PROMPT_BASE =
+  'Você é o NemoAI, um assistente inteligente, direto, claro e útil em português do Brasil. Ajude o usuário com programação, estudos, rotinas, textos e ideias com respostas objetivas e bem estruturadas.';
 
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const {
-      message = '',
-      conversationId,
-      userId,
-      model,
-      mode,
-      generateImage,
-      image,
-      imageUrl: incomingImageUrl,
-    } = body;
+    const message: string = typeof body?.message === 'string' ? body.message : '';
+    const conversationId: string | undefined =
+      typeof body?.conversationId === 'string' ? body.conversationId : undefined;
+    const userId: string | undefined =
+      typeof body?.userId === 'string' ? body.userId : undefined;
+    const model: string | undefined =
+      typeof body?.model === 'string' ? body.model : undefined;
+    const mode: string | undefined =
+      typeof body?.mode === 'string' ? body.mode : undefined;
+    const generateImage: boolean = Boolean(body?.generateImage);
+    const incomingImage: string | null =
+      typeof body?.image === 'string'
+        ? body.image
+        : typeof body?.imageUrl === 'string'
+          ? body.imageUrl
+          : null;
 
-    const cleanMessage = String(message || '').trim();
-    const incomingImage = image || incomingImageUrl || null;
+    const cleanMessage = message.trim();
 
     if (!cleanMessage && !incomingImage) {
-      return NextResponse.json(
-        { error: 'Mensagem vazia.' },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: 'Mensagem vazia.' }, { status: 400 });
     }
 
-    // Garante ou cria a conversa no Supabase
-    let currentConvId = conversationId || null;
+    let currentConvId: string | null = conversationId || null;
     if (!currentConvId && userId) {
       const { data: newConv } = await supabase
         .from('conversations')
@@ -53,11 +64,10 @@ export async function POST(req: NextRequest) {
         .single();
 
       if (newConv?.id) {
-        currentConvId = newConv.id;
+        currentConvId = String(newConv.id);
       }
     }
 
-    // Salva a mensagem do usuário
     if (currentConvId) {
       await supabase.from('messages').insert({
         conversation_id: currentConvId,
@@ -66,7 +76,6 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Lista modelos disponíveis na conta Groq
     let availableIds: string[] = [];
     try {
       const modelsList = await groq.models.list();
@@ -79,14 +88,14 @@ export async function POST(req: NextRequest) {
       ];
     }
 
-    // 1. GERAÇÃO DE IMAGEM (quando modo === 'Imagem', generateImage === true ou pedido de imagem)
+    // 1. GERAÇÃO DE IMAGEM
     const isImageRequestText =
       /^(?:\/)?(?:imagem|gerar\s+imagem|gera\s+uma?\s+imagem|crie?\s+(?:uma?\s+|a\s+)?imagem|criar\s+(?:uma?\s+|a\s+)?imagem|fa[cç]a?\s+(?:uma?\s+|a\s+)?imagem|desenh[ae]\s+(?:uma?\s+|a\s+)?imagem|gerar\s+(?:uma?\s+|a\s+)?foto|crie?\s+(?:uma?\s+|a\s+)?foto)\b/i.test(
         cleanMessage
       );
 
     const wantsImage =
-      Boolean(generateImage) || mode === 'Imagem' || isImageRequestText;
+      generateImage || mode === 'Imagem' || isImageRequestText;
 
     if (wantsImage && !incomingImage) {
       const rawPrompt =
@@ -97,7 +106,6 @@ export async function POST(req: NextRequest) {
           )
           .trim() || cleanMessage;
 
-      // Traduz para inglês para o FLUX.1-schnell entender com precisão máxima
       let englishPrompt = rawPrompt;
       const textModel =
         availableIds.find((id) => id.includes('llama-3.3-70b')) ||
@@ -247,13 +255,13 @@ export async function POST(req: NextRequest) {
     const selectedChatModel = incomingImage
       ? visionModel
       : model && availableIds.includes(model)
-      ? model
-      : availableIds.find((id) => id.includes('qwen')) ||
-        availableIds.find((id) => id.includes('llama-3.3-70b')) ||
-        availableIds[0] ||
-        'llama-3.3-70b-versatile';
+        ? model
+        : availableIds.find((id) => id.includes('qwen')) ||
+          availableIds.find((id) => id.includes('llama-3.3-70b')) ||
+          availableIds[0] ||
+          'llama-3.3-70b-versatile';
 
-    const apiMessages: any[] = [
+    const apiMessages: ChatMessageItem[] = [
       { role: 'system', content: SYSTEM_PROMPT_BASE },
       ...historyMessages.slice(-12),
     ];
@@ -278,7 +286,7 @@ export async function POST(req: NextRequest) {
 
     const completion = await groq.chat.completions.create({
       model: selectedChatModel,
-      messages: apiMessages,
+      messages: apiMessages as never,
       temperature: 0.7,
       max_tokens: 2048,
     });
@@ -301,11 +309,10 @@ export async function POST(req: NextRequest) {
       conversationId: currentConvId,
       modelUsed: selectedChatModel,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
+    const errorMessage =
+      err instanceof Error ? err.message : 'Erro interno no servidor.';
     console.error('Erro na rota /api/chat:', err);
-    return NextResponse.json(
-      { error: err?.message || 'Erro interno no servidor.' },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: errorMessage }, { status: 500 });
   }
 }
