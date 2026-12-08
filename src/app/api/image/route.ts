@@ -1,24 +1,35 @@
 import { NextRequest, NextResponse } from 'next/server';
 
+export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 const POLL = 'https://image.pollinations.ai/prompt';
 
-function decode(s: string): string {
-  return Buffer.from(
-    s.replace(/-/g, '+').replace(/_/g, '/'),
-    'base64'
-  ).toString('utf8');
+function decodeBase64Url(input: string): string {
+  const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized.padEnd(
+    normalized.length + ((4 - (normalized.length % 4)) % 4),
+    '='
+  );
+  return Buffer.from(padded, 'base64').toString('utf8');
 }
 
 function buildPollinationsUrl(req: NextRequest): URL | null {
   const p = req.nextUrl.searchParams.get('p');
   if (!p) return null;
 
+  let prompt = '';
+  try {
+    prompt = decodeBase64Url(p).trim();
+  } catch {
+    return null;
+  }
+
+  if (!prompt) return null;
+
   const seed = req.nextUrl.searchParams.get('seed') ?? '1';
   const w = req.nextUrl.searchParams.get('w') ?? '1024';
   const h = req.nextUrl.searchParams.get('h') ?? '1024';
-  const prompt = decode(p);
   const token = process.env.POLLINATIONS_TOKEN?.trim();
 
   const target = new URL(`${POLL}/${encodeURIComponent(prompt)}`);
@@ -36,7 +47,7 @@ function buildPollinationsUrl(req: NextRequest): URL | null {
 export async function GET(req: NextRequest) {
   const target = buildPollinationsUrl(req);
   if (!target) {
-    return NextResponse.json({ error: 'p ausente' }, { status: 400 });
+    return NextResponse.json({ error: 'Parâmetro p inválido ou ausente.' }, { status: 400 });
   }
 
   const dl = req.nextUrl.searchParams.get('dl') === '1';
@@ -50,7 +61,7 @@ export async function GET(req: NextRequest) {
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const resp = await fetch(target, {
+      const resp = await fetch(target.toString(), {
         headers: {
           Accept: 'image/*',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
