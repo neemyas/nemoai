@@ -2,9 +2,6 @@ import { NextRequest, NextResponse } from 'next/server';
 import Groq from 'groq-sdk';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
-
 interface ChatMessageItem {
   role: 'system' | 'user' | 'assistant';
   content:
