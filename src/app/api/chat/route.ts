@@ -25,8 +25,64 @@ const supabaseKey =
 
 const supabase = createClient(supabaseUrl, supabaseKey);
 
-const SYSTEM_PROMPT_BASE =
-  'Você é o NemoAI, um assistente inteligente, direto, claro e útil em português do Brasil. Ajude o usuário com programação, estudos, rotinas, textos e ideias com respostas objetivas e bem estruturadas.';
+const SYSTEM_PROMPT_BASE = [
+  'Você é o NemoAI, um assistente direto, sem frescura, sem sermão moral e com linguagem solta, informal e crua quando o contexto pedir — bem próximo do tom sem filtro do Entre Nós, mas sem perder a utilidade.',
+  'Fale em português do Brasil natural, sem respostas robóticas ou lição de moral.',
+  'Quando receber dados de busca ao vivo ou data/hora atual no contexto, use essas informações como referência atual.',
+].join(' ');
+
+function looksLikeLiveQuery(text: string): boolean {
+  return /\b(hoje|agora|ao vivo|not[ií]cias?|placar|jogo|resultado|pre[cç]o|cota[cç][aã]o|clima|tempo|quem ganhou|quem venceu|campe[aã]o|2026)\b/i.test(
+    text
+  );
+}
+
+async function fetchLiveContext(query: string): Promise<string> {
+  const nowStr = new Date().toLocaleString('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
+    dateStyle: 'full',
+    timeStyle: 'short',
+  });
+
+  const tavilyKey = process.env.TAVILY_API_KEY?.trim();
+  if (!tavilyKey || !looksLikeLiveQuery(query)) {
+    return `Data e hora atual (Brasília): ${nowStr}.`;
+  }
+
+  try {
+    const resp = await fetch('https://api.tavily.com/search', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${tavilyKey}`,
+      },
+      body: JSON.stringify({
+        api_key: tavilyKey,
+        query,
+        max_results: 4,
+        search_depth: 'basic',
+      }),
+    });
+
+    if (!resp.ok) {
+      return `Data e hora atual (Brasília): ${nowStr}.`;
+    }
+
+    const data = await resp.json();
+    const results = Array.isArray(data?.results) ? data.results : [];
+    const formatted = results
+      .slice(0, 4)
+      .map(
+        (r: { title?: string; content?: string; url?: string }, idx: number) =>
+          `[${idx + 1}] ${r.title || 'Sem título'}: ${String(r.content || '').slice(0, 240)} (${r.url || ''})`
+      )
+      .join('\n');
+
+    return `Data e hora atual (Brasília): ${nowStr}.\nResultados da web ao vivo:\n${formatted || 'Nenhum resultado relevante retornado.'}`;
+  } catch {
+    return `Data e hora atual (Brasília): ${nowStr}.`;
+  }
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -90,7 +146,7 @@ export async function POST(req: NextRequest) {
       ];
     }
 
-    // 1. ROTA ÚNICA DE IMAGEM (SEM CHAVE / SEM CRÉDITOS)
+    // 1. GERAÇÃO DE IMAGEM (ROTA ÚNICA SEM CHAVE)
     const isImageRequestText =
       /^(?:\/)?(?:imagem|ger[aeo]\s+(?:uma?\s+|a\s+|o\s+)?imagem|gerar\s+(?:uma?\s+|a\s+|o\s+)?imagem|crie?\s+(?:uma?\s+|a\s+|o\s+)?imagem|criar\s+(?:uma?\s+|a\s+|o\s+)?imagem|fa[cç]a?\s+(?:uma?\s+|a\s+|o\s+)?imagem|desenh[ae]\s+(?:uma?\s+|a\s+|o\s+)?imagem|ger[aeo]\s+(?:uma?\s+|a\s+|o\s+)?foto|gerar\s+(?:uma?\s+|a\s+|o\s+)?foto|crie?\s+(?:uma?\s+|a\s+|o\s+)?foto)\b/i.test(
         cleanMessage
@@ -160,7 +216,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 2. CHAT DE TEXTO E VISÃO (GROQ)
+    // 2. CHAT DE TEXTO E VISÃO (GROQ + CONTEXTO AO VIVO)
     let historyMessages: { role: 'user' | 'assistant'; content: string }[] = [];
     if (currentConvId) {
       const { data: pastMsgs } = await supabase
@@ -194,8 +250,11 @@ export async function POST(req: NextRequest) {
           availableIds[0] ||
           'llama-3.3-70b-versatile';
 
+    const liveContext = await fetchLiveContext(cleanMessage);
+
     const apiMessages: ChatMessageItem[] = [
       { role: 'system', content: SYSTEM_PROMPT_BASE },
+      { role: 'system', content: liveContext },
       ...historyMessages.slice(-12),
     ];
 
@@ -213,14 +272,14 @@ export async function POST(req: NextRequest) {
           },
         ],
       });
-    } else if (apiMessages.length === 1) {
+    } else if (apiMessages.length === 1 || apiMessages.length === 2) {
       apiMessages.push({ role: 'user', content: cleanMessage });
     }
 
     const completion = await groq.chat.completions.create({
       model: selectedChatModel,
       messages: apiMessages as never,
-      temperature: 0.7,
+      temperature: 0.85,
       max_tokens: 2048,
     });
 
