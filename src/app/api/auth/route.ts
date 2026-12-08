@@ -1,5 +1,26 @@
 ﻿import { NextRequest, NextResponse } from "next/server";
 
+export async function GET(req: NextRequest) {
+  const requiredPin = process.env.APP_PIN;
+
+  if (!requiredPin) {
+    return NextResponse.json({ ok: true, unlocked: true });
+  }
+
+  const cookiePin = req.cookies.get("nemo_pin")?.value;
+  const headerPin = req.headers.get("x-app-pin");
+  const authorized = cookiePin === requiredPin || headerPin === requiredPin;
+
+  if (!authorized) {
+    return NextResponse.json(
+      { ok: false, unlocked: false, error: "PIN necessário." },
+      { status: 401 }
+    );
+  }
+
+  return NextResponse.json({ ok: true, unlocked: true });
+}
+
 export async function POST(req: NextRequest) {
   const requiredPin = process.env.APP_PIN;
 
