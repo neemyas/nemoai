@@ -4,11 +4,13 @@ import { createClient } from '@supabase/supabase-js';
 
 interface ChatMessageItem {
   role: 'system' | 'user' | 'assistant';
-  content: string | Array<{
-    type: 'text' | 'image_url';
-    text?: string;
-    image_url?: { url: string };
-  }>;
+  content:
+    | string
+    | Array<{
+        type: 'text' | 'image_url';
+        text?: string;
+        image_url?: { url: string };
+      }>;
 }
 
 const groq = new Groq({
@@ -88,7 +90,7 @@ export async function POST(req: NextRequest) {
       ];
     }
 
-    // 1. GERAÇÃO DE IMAGEM
+    // 1. GERAÇÃO DE IMAGEM EXCLUSIVA VIA HUGGING FACE (FLUX.1-schnell)
     const isImageRequestText =
       /^(?:\/)?(?:imagem|gerar\s+imagem|gera\s+uma?\s+imagem|crie?\s+(?:uma?\s+|a\s+)?imagem|criar\s+(?:uma?\s+|a\s+)?imagem|fa[cç]a?\s+(?:uma?\s+|a\s+)?imagem|desenh[ae]\s+(?:uma?\s+|a\s+)?imagem|gerar\s+(?:uma?\s+|a\s+)?foto|crie?\s+(?:uma?\s+|a\s+)?foto)\b/i.test(
         cleanMessage
@@ -134,78 +136,92 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      const customEndpoint = process.env.IMAGE_GEN_API_URL?.trim();
+      const customEndpoint =
+        process.env.IMAGE_GEN_API_URL?.trim() ||
+        'https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell';
       const customApiKey = process.env.IMAGE_GEN_API_KEY?.trim();
 
+      if (!customApiKey) {
+        return NextResponse.json(
+          {
+            error:
+              'IMAGE_GEN_API_KEY não encontrada nas variáveis de ambiente da Vercel.',
+            conversationId: currentConvId,
+          },
+          { status: 500 }
+        );
+      }
+
       let imageUrl = '';
-      let providerUsed = 'pollinations-fallback';
+      let failDetail = '';
 
-      if (customEndpoint) {
-        try {
-          const headers: Record<string, string> = {
+      try {
+        const imgResp = await fetch(customEndpoint, {
+          method: 'POST',
+          headers: {
             'Content-Type': 'application/json',
-          };
-          if (customApiKey) {
-            headers.Authorization = `Bearer ${customApiKey}`;
-          }
+            Authorization: `Bearer ${customApiKey}`,
+          },
+          body: JSON.stringify({
+            inputs: englishPrompt,
+            parameters: {
+              width: 1024,
+              height: 1024,
+            },
+          }),
+        });
 
-          const imgResp = await fetch(customEndpoint, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              inputs: englishPrompt,
-              prompt: englishPrompt,
-              parameters: {
-                width: 1024,
-                height: 1024,
-              },
-            }),
-          });
+        if (imgResp.ok) {
+          const contentType = imgResp.headers.get('content-type') || '';
 
-          if (imgResp.ok) {
-            const contentType = imgResp.headers.get('content-type') || '';
-
-            if (contentType.startsWith('image/')) {
-              const arrayBuffer = await imgResp.arrayBuffer();
-              const base64 = Buffer.from(arrayBuffer).toString('base64');
-              imageUrl = `data:${contentType};base64,${base64}`;
-              providerUsed = 'huggingface-flux';
+          if (contentType.startsWith('image/')) {
+            const arrayBuffer = await imgResp.arrayBuffer();
+            const base64 = Buffer.from(arrayBuffer).toString('base64');
+            imageUrl = `data:${contentType};base64,${base64}`;
+          } else {
+            const imgJson = await imgResp.json();
+            const firstItem = Array.isArray(imgJson?.data)
+              ? imgJson.data[0]
+              : imgJson;
+            if (typeof firstItem?.url === 'string' && firstItem.url) {
+              imageUrl = firstItem.url;
+            } else if (
+              typeof firstItem?.b64_json === 'string' &&
+              firstItem.b64_json
+            ) {
+              imageUrl = `data:image/png;base64,${firstItem.b64_json}`;
+            } else if (
+              typeof imgJson?.imageUrl === 'string' &&
+              imgJson.imageUrl
+            ) {
+              imageUrl = imgJson.imageUrl;
+            } else if (
+              typeof imgJson?.dataUrl === 'string' &&
+              imgJson.dataUrl
+            ) {
+              imageUrl = imgJson.dataUrl;
             } else {
-              const imgJson = await imgResp.json();
-              const firstItem = Array.isArray(imgJson?.data)
-                ? imgJson.data[0]
-                : imgJson;
-              if (typeof firstItem?.url === 'string' && firstItem.url) {
-                imageUrl = firstItem.url;
-              } else if (
-                typeof firstItem?.b64_json === 'string' &&
-                firstItem.b64_json
-              ) {
-                imageUrl = `data:image/png;base64,${firstItem.b64_json}`;
-              } else if (
-                typeof imgJson?.imageUrl === 'string' &&
-                imgJson.imageUrl
-              ) {
-                imageUrl = imgJson.imageUrl;
-              } else if (
-                typeof imgJson?.dataUrl === 'string' &&
-                imgJson.dataUrl
-              ) {
-                imageUrl = imgJson.dataUrl;
-              }
-              if (imageUrl) providerUsed = 'custom-image-api';
+              failDetail = `Resposta inesperada: ${JSON.stringify(imgJson).slice(0, 200)}`;
             }
           }
-        } catch {
-          // Segue para o fallback se falhar
+        } else {
+          const errText = await imgResp.text();
+          failDetail = `HTTP ${imgResp.status}: ${errText.slice(0, 200)}`;
         }
+      } catch (fetchErr: unknown) {
+        failDetail =
+          fetchErr instanceof Error ? fetchErr.message : 'Erro de rede no fetch.';
       }
 
       if (!imageUrl) {
-        const seed = Math.floor(Math.random() * 999999);
-        imageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
-          englishPrompt
-        )}?width=1024&height=1024&seed=${seed}&nologo=true`;
+        return NextResponse.json(
+          {
+            error: `Erro ao gerar imagem no Hugging Face (${failDetail || 'sem resposta'}).`,
+            conversationId: currentConvId,
+            modelUsed: 'huggingface-flux-error',
+          },
+          { status: 502 }
+        );
       }
 
       const reply = `Imagem gerada: ${rawPrompt}`;
@@ -215,7 +231,7 @@ export async function POST(req: NextRequest) {
           conversation_id: currentConvId,
           role: 'assistant',
           content: `${reply}\n${imageUrl}`,
-          model: providerUsed,
+          model: 'huggingface-flux',
         });
       }
 
@@ -223,7 +239,7 @@ export async function POST(req: NextRequest) {
         reply,
         imageUrl,
         conversationId: currentConvId,
-        modelUsed: providerUsed,
+        modelUsed: 'huggingface-flux',
       });
     }
 
@@ -241,78 +257,4 @@ export async function POST(req: NextRequest) {
         historyMessages = pastMsgs
           .filter((m) => m.role === 'user' || m.role === 'assistant')
           .map((m) => ({
-            role: m.role as 'user' | 'assistant',
-            content: String(m.content || ''),
-          }));
-      }
-    }
-
-    const visionModel =
-      availableIds.find((id) => id.includes('llama-4-scout')) ||
-      availableIds.find((id) => id.includes('vision')) ||
-      'meta-llama/llama-4-scout-17b-16e-instruct';
-
-    const selectedChatModel = incomingImage
-      ? visionModel
-      : model && availableIds.includes(model)
-        ? model
-        : availableIds.find((id) => id.includes('qwen')) ||
-          availableIds.find((id) => id.includes('llama-3.3-70b')) ||
-          availableIds[0] ||
-          'llama-3.3-70b-versatile';
-
-    const apiMessages: ChatMessageItem[] = [
-      { role: 'system', content: SYSTEM_PROMPT_BASE },
-      ...historyMessages.slice(-12),
-    ];
-
-    if (incomingImage) {
-      apiMessages.push({
-        role: 'user',
-        content: [
-          {
-            type: 'text',
-            text: cleanMessage || 'Analise esta imagem em detalhes.',
-          },
-          {
-            type: 'image_url',
-            image_url: { url: incomingImage },
-          },
-        ],
-      });
-    } else if (apiMessages.length === 1) {
-      apiMessages.push({ role: 'user', content: cleanMessage });
-    }
-
-    const completion = await groq.chat.completions.create({
-      model: selectedChatModel,
-      messages: apiMessages as never,
-      temperature: 0.7,
-      max_tokens: 2048,
-    });
-
-    const reply =
-      completion.choices[0]?.message?.content?.trim() ||
-      'Não consegui gerar uma resposta agora.';
-
-    if (currentConvId) {
-      await supabase.from('messages').insert({
-        conversation_id: currentConvId,
-        role: 'assistant',
-        content: reply,
-        model: selectedChatModel,
-      });
-    }
-
-    return NextResponse.json({
-      reply,
-      conversationId: currentConvId,
-      modelUsed: selectedChatModel,
-    });
-  } catch (err: unknown) {
-    const errorMessage =
-      err instanceof Error ? err.message : 'Erro interno no servidor.';
-    console.error('Erro na rota /api/chat:', err);
-    return NextResponse.json({ error: errorMessage }, { status: 500 });
-  }
-}
+            role: m.role as
