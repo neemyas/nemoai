@@ -13,34 +13,19 @@ import {
   Calendar,
   BookOpen,
   Bot,
-  Lock,
   Trash2,
-  KeyRound,
   Paperclip,
+  LogOut,
+  Mail,
+  Lock,
+  UserPlus,
 } from 'lucide-react';
 
-type UserProfile = {
+type UserAccount = {
   id: string;
   name: string;
-  pin: string;
-  defaultConvId?: string;
-};
-
-const DEFAULT_PROFILES: UserProfile[] = [
-  { id: 'user-1', name: 'Principal', pin: '1234' },
-  { id: 'user-2', name: 'Convidado', pin: '5678' },
-];
-
-const STORAGE_PROFILES_KEY = 'nemoai_profiles_v1';
-const STORAGE_ACTIVE_PROFILE_KEY = 'nemoai_active_profile_v1';
-const STORAGE_MEMORY_KEY = 'nemoai_memory_indefinite_v1';
-
-type AttachedFile = {
-  name: string;
-  type: string;
-  size: number;
-  textContent?: string;
-  dataUrl?: string;
+  email: string;
+  password: string;
 };
 
 type Message = {
@@ -53,7 +38,29 @@ type Message = {
 type Conversation = {
   id: string;
   title: string;
-  profileId?: string;
+  userId?: string;
+  updatedAt?: number;
+  messages?: Message[];
+};
+
+const STORAGE_ACCOUNTS_KEY = 'nemoai_accounts_v2';
+const STORAGE_SESSION_KEY = 'nemoai_logged_user_id_v2';
+const STORAGE_MEMORY_KEY = 'nemoai_memory_indefinite_v2';
+
+function getConvStorageKey(userId: string) {
+  return `nemoai_convs_${userId}_v2`;
+}
+
+function getMemoryNotesKey(userId: string) {
+  return `nemoai_memory_notes_${userId}_v2`;
+}
+
+type AttachedFile = {
+  name: string;
+  type: string;
+  size: number;
+  textContent?: string;
+  dataUrl?: string;
 };
 
 const MODELS = [
@@ -69,18 +76,18 @@ const QUICK_MODES = [
 ];
 
 export default function NemoAIPage() {
-  const [profiles, setProfiles] = useState<UserProfile[]>(DEFAULT_PROFILES);
-  const [activeProfile, setActiveProfile] = useState<UserProfile | null>(null);
-  const [pin, setPin] = useState('');
-  const [pinError, setPinError] = useState('');
-  const [pinLoading, setPinLoading] = useState(false);
+  const [accounts, setAccounts] = useState<UserAccount[]>([]);
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const [authReady, setAuthReady] = useState(false);
 
-  const [changePinOpen, setChangePinOpen] = useState(false);
-  const [currentPinInput, setCurrentPinInput] = useState('');
-  const [newPinInput, setNewPinInput] = useState('');
-  const [changePinMsg, setChangePinMsg] = useState('');
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [nameInput, setNameInput] = useState('');
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [authError, setAuthError] = useState('');
 
   const [memoryActive, setMemoryActive] = useState<boolean>(true);
+  const [memoryNotes, setMemoryNotes] = useState<string[]>([]);
   const [attachedFile, setAttachedFile] = useState<AttachedFile | null>(null);
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -103,41 +110,96 @@ export default function NemoAIPage() {
         setMemoryActive(false);
       }
 
-      const rawProfiles = window.localStorage.getItem(STORAGE_PROFILES_KEY);
-      let loadedProfiles = DEFAULT_PROFILES;
-      if (rawProfiles) {
-        const parsed = JSON.parse(rawProfiles);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          loadedProfiles = parsed;
-          setProfiles(parsed);
-        }
-      }
+      const rawAccounts = window.localStorage.getItem(STORAGE_ACCOUNTS_KEY);
+      const parsedAccounts: UserAccount[] = rawAccounts ? JSON.parse(rawAccounts) : [];
+      const validAccounts = Array.isArray(parsedAccounts) ? parsedAccounts : [];
+      setAccounts(validAccounts);
 
-      const activeId = window.sessionStorage.getItem(STORAGE_ACTIVE_PROFILE_KEY);
-      if (activeId) {
-        const found = loadedProfiles.find((p) => p.id === activeId);
+      const savedSessionId = window.localStorage.getItem(STORAGE_SESSION_KEY);
+      if (savedSessionId) {
+        const found = validAccounts.find((u) => u.id === savedSessionId);
         if (found) {
-          setActiveProfile(found);
+          setCurrentUser(found);
+        } else if (validAccounts.length > 0) {
+          setAuthMode('login');
+        } else {
+          setAuthMode('register');
         }
+      } else {
+        setAuthMode(validAccounts.length > 0 ? 'login' : 'register');
       }
     } catch {
-      setProfiles(DEFAULT_PROFILES);
+      setAccounts([]);
+      setAuthMode('register');
+    } finally {
+      setAuthReady(true);
     }
   }, []);
 
   useEffect(() => {
-    if (activeProfile) {
-      loadConversations(activeProfile);
-    } else {
+    if (!currentUser) {
       setConversations([]);
       setCurrentConvId(null);
       setMessages([]);
+      setMemoryNotes([]);
+      return;
     }
-  }, [activeProfile]);
+
+    try {
+      const rawConvs = window.localStorage.getItem(getConvStorageKey(currentUser.id));
+      const localConvs: Conversation[] = rawConvs ? JSON.parse(rawConvs) : [];
+      const validConvs = Array.isArray(localConvs) ? localConvs : [];
+      setConversations(validConvs);
+
+      const rawNotes = window.localStorage.getItem(getMemoryNotesKey(currentUser.id));
+      const parsedNotes: string[] = rawNotes ? JSON.parse(rawNotes) : [];
+      setMemoryNotes(Array.isArray(parsedNotes) ? parsedNotes : []);
+    } catch {
+      setConversations([]);
+      setMemoryNotes([]);
+    }
+
+    setCurrentConvId(null);
+    setMessages([]);
+    loadRemoteConversations(currentUser);
+  }, [currentUser]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading]);
+
+  function persistAccounts(next: UserAccount[]) {
+    setAccounts(next);
+    try {
+      window.localStorage.setItem(STORAGE_ACCOUNTS_KEY, JSON.stringify(next));
+    } catch {
+      // Ignora erro de storage
+    }
+  }
+
+  function persistConversations(userId: string, next: Conversation[]) {
+    setConversations(next);
+    try {
+      window.localStorage.setItem(getConvStorageKey(userId), JSON.stringify(next));
+    } catch {
+      // Ignora erro de storage
+    }
+  }
+
+  function appendMemoryNote(userId: string, text: string) {
+    if (!memoryActive) return;
+    const clean = text.trim();
+    if (!clean) return;
+    setMemoryNotes((prev) => {
+      const next = [...prev.slice(-39), clean];
+      try {
+        window.localStorage.setItem(getMemoryNotesKey(userId), JSON.stringify(next));
+      } catch {
+        // Ignora erro de storage
+      }
+      return next;
+    });
+  }
 
   function toggleMemory() {
     const next = !memoryActive;
@@ -149,87 +211,79 @@ export default function NemoAIPage() {
     }
   }
 
-  function saveProfiles(next: UserProfile[]) {
-    setProfiles(next);
-    try {
-      window.localStorage.setItem(STORAGE_PROFILES_KEY, JSON.stringify(next));
-    } catch {
-      // Ignora erro de storage
-    }
-  }
-
-  function handleUnlock(e: React.FormEvent) {
+  function handleAuthSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setPinError('');
-    setPinLoading(true);
+    setAuthError('');
 
-    const typed = pin.trim();
-    const matched = profiles.find((item) => item.pin === typed);
+    const cleanEmail = emailInput.trim().toLowerCase();
+    const cleanPass = passwordInput.trim();
 
-    if (!typed || !matched) {
-      setPinError('PIN incorreto.');
-      setPinLoading(false);
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setAuthError('Digite um e-mail válido.');
+      return;
+    }
+    if (cleanPass.length < 4) {
+      setAuthError('A senha deve ter pelo menos 4 caracteres.');
+      return;
+    }
+
+    if (authMode === 'register') {
+      const exists = accounts.some((u) => u.email.toLowerCase() === cleanEmail);
+      if (exists) {
+        setAuthError('Este e-mail já está cadastrado. Faça login.');
+        return;
+      }
+
+      const displayName =
+        nameInput.trim() || cleanEmail.split('@')[0] || 'Usuário';
+      const newAccount: UserAccount = {
+        id: `acc_${Date.now()}`,
+        name: displayName,
+        email: cleanEmail,
+        password: cleanPass,
+      };
+
+      const nextAccounts = [...accounts, newAccount];
+      persistAccounts(nextAccounts);
+      try {
+        window.localStorage.setItem(STORAGE_SESSION_KEY, newAccount.id);
+      } catch {
+        // Ignora erro de storage
+      }
+      setCurrentUser(newAccount);
+      setNameInput('');
+      setEmailInput('');
+      setPasswordInput('');
+      return;
+    }
+
+    const matched = accounts.find(
+      (u) => u.email.toLowerCase() === cleanEmail && u.password === cleanPass
+    );
+    if (!matched) {
+      setAuthError('E-mail ou senha incorretos.');
       return;
     }
 
     try {
-      window.sessionStorage.setItem(STORAGE_ACTIVE_PROFILE_KEY, matched.id);
+      window.localStorage.setItem(STORAGE_SESSION_KEY, matched.id);
     } catch {
       // Ignora erro de storage
     }
-
-    setPin('');
-    setActiveProfile(matched);
-    if (matched.defaultConvId) {
-      setCurrentConvId(matched.defaultConvId);
-    } else {
-      setCurrentConvId(null);
-      setMessages([]);
-    }
-    setPinLoading(false);
+    setCurrentUser(matched);
+    setEmailInput('');
+    setPasswordInput('');
   }
 
-  function handleLockNow() {
+  function handleLogout() {
     try {
-      window.sessionStorage.removeItem(STORAGE_ACTIVE_PROFILE_KEY);
+      window.localStorage.removeItem(STORAGE_SESSION_KEY);
     } catch {
       // Ignora erro de storage
     }
-    setActiveProfile(null);
-    setChangePinOpen(false);
+    setCurrentUser(null);
+    setAuthMode('login');
     setSidebarOpen(false);
-  }
-
-  function handleChangePinSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setChangePinMsg('');
-
-    if (!activeProfile) return;
-
-    if (currentPinInput.trim() !== activeProfile.pin) {
-      setChangePinMsg('PIN atual incorreto.');
-      return;
-    }
-
-    const nextPin = newPinInput.trim();
-    if (nextPin.length < 4) {
-      setChangePinMsg('Use pelo menos 4 caracteres no novo PIN.');
-      return;
-    }
-
-    const pinInUse = profiles.some((p) => p.id !== activeProfile.id && p.pin === nextPin);
-    if (pinInUse) {
-      setChangePinMsg('Esse PIN já pertence a outro usuário.');
-      return;
-    }
-
-    const updatedProfile: UserProfile = { ...activeProfile, pin: nextPin };
-    const updatedList = profiles.map((p) => (p.id === activeProfile.id ? updatedProfile : p));
-    saveProfiles(updatedList);
-    setActiveProfile(updatedProfile);
-    setCurrentPinInput('');
-    setNewPinInput('');
-    setChangePinMsg('PIN atualizado com sucesso.');
   }
 
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -266,9 +320,11 @@ export default function NemoAIPage() {
     e.target.value = '';
   }
 
-  async function loadConversations(profile: UserProfile) {
+  async function loadRemoteConversations(user: UserAccount) {
     try {
-      const url = `/api/conversations?profileId=${encodeURIComponent(profile.id)}`;
+      const url = `/api/conversations?userId=${encodeURIComponent(
+        user.id
+      )}&email=${encodeURIComponent(user.email)}`;
       const res = await fetch(url, { cache: 'no-store' });
       if (!res.ok) return;
       const data = await res.json();
@@ -278,38 +334,72 @@ export default function NemoAIPage() {
         ? data.conversations
         : [];
 
-      const filtered = rawList.filter(
-        (c: Conversation) => !c.profileId || c.profileId === profile.id
-      );
-      setConversations(filtered);
-
-      if (filtered.length > 0 && !currentConvId) {
-        const firstId = profile.defaultConvId || filtered[0].id;
-        const exists = filtered.some((c: Conversation) => c.id === firstId);
-        if (exists) {
-          handleSelectConversation(firstId);
-        }
+      if (rawList.length > 0) {
+        setConversations((prev) => {
+          const map = new Map<string, Conversation>();
+          for (const item of prev) map.set(item.id, item);
+          for (const item of rawList) {
+            if (item?.id) {
+              const existing = map.get(item.id);
+              map.set(item.id, {
+                ...existing,
+                ...item,
+                messages:
+                  Array.isArray(item.messages) && item.messages.length > 0
+                    ? item.messages
+                    : existing?.messages,
+              });
+            }
+          }
+          const merged = Array.from(map.values());
+          try {
+            window.localStorage.setItem(
+              getConvStorageKey(user.id),
+              JSON.stringify(merged)
+            );
+          } catch {
+            // Ignora erro de storage
+          }
+          return merged;
+        });
       }
     } catch {
-      // Mantém lista atual se rota não responder
+      // Mantém conversas locais em caso de falha de rede
     }
   }
 
-  async function handleSelectConversation(convId: string) {
-    setCurrentConvId(convId);
+  async function handleSelectConversation(conv: Conversation) {
+    setCurrentConvId(conv.id);
     setSidebarOpen(false);
+
+    if (Array.isArray(conv.messages) && conv.messages.length > 0) {
+      setMessages(conv.messages);
+    } else {
+      setMessages([]);
+    }
+
     setLoading(true);
     try {
-      const query = activeProfile ? `?profileId=${encodeURIComponent(activeProfile.id)}` : '';
-      const res = await fetch(`/api/conversations/${convId}${query}`, { cache: 'no-store' });
+      const query = currentUser
+        ? `?userId=${encodeURIComponent(currentUser.id)}`
+        : '';
+      const res = await fetch(`/api/conversations/${conv.id}${query}`, {
+        cache: 'no-store',
+      });
       if (res.ok) {
         const data = await res.json();
-        if (Array.isArray(data?.messages)) {
+        if (Array.isArray(data?.messages) && data.messages.length > 0) {
           setMessages(data.messages);
+          if (currentUser) {
+            const updated = conversations.map((c) =>
+              c.id === conv.id ? { ...c, messages: data.messages } : c
+            );
+            persistConversations(currentUser.id, updated);
+          }
         }
       }
     } catch {
-      // Mantém mensagens atuais em caso de falha
+      // Mantém mensagens locais já carregadas
     } finally {
       setLoading(false);
     }
@@ -317,24 +407,46 @@ export default function NemoAIPage() {
 
   async function handleDeleteConversation(e: React.MouseEvent, convId: string) {
     e.stopPropagation();
-    if (deletingConvId) return;
+    if (deletingConvId || !currentUser) return;
     setDeletingConvId(convId);
 
     try {
-      const query = activeProfile ? `?profileId=${encodeURIComponent(activeProfile.id)}` : '';
+      const query = `?userId=${encodeURIComponent(currentUser.id)}`;
       await fetch(`/api/conversations/${convId}${query}`, {
         method: 'DELETE',
       });
     } catch {
       // Remove localmente mesmo se rota não retornar corpo
     } finally {
-      setConversations((prev) => prev.filter((item) => item.id !== convId));
+      const nextList = conversations.filter((item) => item.id !== convId);
+      persistConversations(currentUser.id, nextList);
       if (currentConvId === convId) {
         setCurrentConvId(null);
         setMessages([]);
       }
       setDeletingConvId(null);
     }
+  }
+
+  async function handleClearOldConversations() {
+    if (!currentUser || conversations.length === 0) return;
+
+    const toDelete = conversations.filter((c) => c.id !== currentConvId);
+    for (const item of toDelete) {
+      try {
+        await fetch(
+          `/api/conversations/${item.id}?userId=${encodeURIComponent(currentUser.id)}`,
+          { method: 'DELETE' }
+        );
+      } catch {
+        // Ignora erro individual
+      }
+    }
+
+    const kept = currentConvId
+      ? conversations.filter((c) => c.id === currentConvId)
+      : [];
+    persistConversations(currentUser.id, kept);
   }
 
   function handleNewChat() {
@@ -347,7 +459,7 @@ export default function NemoAIPage() {
   async function handleSend(e?: React.FormEvent) {
     if (e) e.preventDefault();
     const rawText = input.trim();
-    if ((!rawText && !attachedFile) || loading || !activeProfile) return;
+    if ((!rawText && !attachedFile) || loading || !currentUser) return;
 
     const currentFile = attachedFile;
     let combinedMessage = rawText;
@@ -381,10 +493,35 @@ export default function NemoAIPage() {
       },
     ];
 
+    const convIdToUse = currentConvId || `conv_${Date.now()}`;
+    const titlePreview =
+      (rawText || currentFile?.name || 'Conversa').slice(0, 36);
+
+    const draftConv: Conversation = {
+      id: convIdToUse,
+      title:
+        conversations.find((c) => c.id === convIdToUse)?.title || titlePreview,
+      userId: currentUser.id,
+      updatedAt: Date.now(),
+      messages: nextMessages,
+    };
+
+    const existingIndex = conversations.findIndex((c) => c.id === convIdToUse);
+    const updatedConvsBeforeReply =
+      existingIndex >= 0
+        ? conversations.map((c, i) => (i === existingIndex ? draftConv : c))
+        : [draftConv, ...conversations];
+
+    setCurrentConvId(convIdToUse);
+    persistConversations(currentUser.id, updatedConvsBeforeReply);
     setMessages(nextMessages);
     setInput('');
     setAttachedFile(null);
     setLoading(true);
+
+    if (memoryActive && rawText) {
+      appendMemoryNote(currentUser.id, rawText);
+    }
 
     try {
       const res = await fetch('/api/chat', {
@@ -393,13 +530,14 @@ export default function NemoAIPage() {
         body: JSON.stringify({
           message: combinedMessage,
           messages: nextMessages,
-          conversationId: currentConvId,
-          profileId: activeProfile.id,
-          profileName: activeProfile.name,
+          conversationId: convIdToUse,
+          userId: currentUser.id,
+          userEmail: currentUser.email,
           model,
           mode,
           memoryEnabled: memoryActive,
           memoryIndefinite: memoryActive,
+          memoryNotes: memoryActive ? memoryNotes : [],
           file: currentFile
             ? {
                 name: currentFile.name,
@@ -414,17 +552,6 @@ export default function NemoAIPage() {
 
       const data = await res.json();
 
-      if (data?.conversationId && !currentConvId) {
-        setCurrentConvId(data.conversationId);
-        const updatedProfile = { ...activeProfile, defaultConvId: data.conversationId };
-        const updatedList = profiles.map((p) =>
-          p.id === activeProfile.id ? updatedProfile : p
-        );
-        saveProfiles(updatedList);
-        setActiveProfile(updatedProfile);
-        loadConversations(updatedProfile);
-      }
-
       const replyText =
         data?.reply ||
         data?.response ||
@@ -433,48 +560,129 @@ export default function NemoAIPage() {
         data?.error ||
         'Sem resposta.';
 
-      setMessages([...nextMessages, { role: 'assistant', content: String(replyText) }]);
+      const finalMessages: Message[] = [
+        ...nextMessages,
+        { role: 'assistant', content: String(replyText) },
+      ];
+
+      setMessages(finalMessages);
+
+      const finalConvId = data?.conversationId || convIdToUse;
+      setCurrentConvId(finalConvId);
+
+      const finalConvs = updatedConvsBeforeReply.map((c) =>
+        c.id === convIdToUse || c.id === finalConvId
+          ? {
+              ...c,
+              id: finalConvId,
+              updatedAt: Date.now(),
+              messages: finalMessages,
+            }
+          : c
+      );
+      persistConversations(currentUser.id, finalConvs);
+
+      if (memoryActive) {
+        appendMemoryNote(currentUser.id, `${rawText} -> ${String(replyText).slice(0, 180)}`);
+      }
     } catch {
-      setMessages([
+      const fallbackMessages: Message[] = [
         ...nextMessages,
         { role: 'assistant', content: 'Erro de conexão ao enviar mensagem.' },
-      ]);
+      ];
+      setMessages(fallbackMessages);
+      const fallbackConvs = updatedConvsBeforeReply.map((c) =>
+        c.id === convIdToUse ? { ...c, messages: fallbackMessages } : c
+      );
+      persistConversations(currentUser.id, fallbackConvs);
     } finally {
       setLoading(false);
     }
   }
+  if (!authReady) {
+    return (
+      <main className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
+        <p className="text-sm text-zinc-400">Carregando NemoAI...</p>
+      </main>
+    );
+  }
 
-  if (!activeProfile) {
+  if (!currentUser) {
     return (
       <main className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
         <form
-          onSubmit={handleUnlock}
-          className="w-full max-w-xs rounded-2xl border border-zinc-800 bg-zinc-900 p-6 space-y-4 shadow-xl"
+          onSubmit={handleAuthSubmit}
+          className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900 p-6 space-y-4 shadow-xl"
         >
           <div className="flex items-center gap-2 text-zinc-100">
-            <Lock className="w-5 h-5 text-emerald-400" />
             <Bot className="w-5 h-5 text-emerald-400" />
-            <h1 className="text-base font-semibold">NemoAI — Acesso Restrito</h1>
+            <h1 className="text-base font-semibold">
+              {authMode === 'register' ? 'Criar conta — NemoAI' : 'Entrar — NemoAI'}
+            </h1>
           </div>
+
           <p className="text-xs text-zinc-400">
-            Digite seu PIN para abrir a conversa do seu usuário.
+            {authMode === 'register'
+              ? 'Cadastre seu e-mail e senha no primeiro uso. Você ficará conectado neste aparelho.'
+              : 'Entre com seu e-mail e senha para acessar suas conversas e memória.'}
           </p>
-          <input
-            type="password"
-            inputMode="numeric"
-            value={pin}
-            onChange={(e) => setPin(e.target.value)}
-            placeholder="Digite seu PIN"
-            className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-400"
-            autoFocus
-          />
-          {pinError && <p className="text-xs text-red-400">{pinError}</p>}
+
+          {authMode === 'register' && (
+            <div className="relative">
+              <UserPlus className="w-4 h-4 text-zinc-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                placeholder="Seu nome"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 pl-9 pr-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-400"
+              />
+            </div>
+          )}
+
+          <div className="relative">
+            <Mail className="w-4 h-4 text-zinc-400 absolute left-3 top-2.5" />
+            <input
+              type="email"
+              value={emailInput}
+              onChange={(e) => setEmailInput(e.target.value)}
+              placeholder="seu@email.com"
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 pl-9 pr-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-400"
+              autoFocus
+            />
+          </div>
+
+          <div className="relative">
+            <Lock className="w-4 h-4 text-zinc-400 absolute left-3 top-2.5" />
+            <input
+              type="password"
+              value={passwordInput}
+              onChange={(e) => setPasswordInput(e.target.value)}
+              placeholder="Sua senha (mín. 4 caracteres)"
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 pl-9 pr-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-400"
+            />
+          </div>
+
+          {authError && <p className="text-xs text-red-400">{authError}</p>}
+
           <button
             type="submit"
-            disabled={pinLoading}
-            className="w-full rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 py-2 text-sm font-semibold transition disabled:opacity-50"
+            className="w-full rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 py-2 text-sm font-semibold transition"
           >
-            {pinLoading ? 'Entrando...' : 'Entrar'}
+            {authMode === 'register' ? 'Cadastrar e entrar' : 'Entrar'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setAuthMode(authMode === 'login' ? 'register' : 'login');
+              setAuthError('');
+            }}
+            className="w-full text-xs text-zinc-400 hover:text-zinc-200 transition pt-1"
+          >
+            {authMode === 'login'
+              ? 'Ainda não tem conta? Cadastrar e-mail e senha'
+              : 'Já tem conta? Fazer login'}
           </button>
         </form>
       </main>
@@ -498,29 +706,17 @@ export default function NemoAIPage() {
         <div className="p-3.5 border-b border-zinc-800 flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-sm min-w-0">
             <Bot className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span className="truncate">NemoAI · {activeProfile.name}</span>
+            <span className="truncate">{currentUser.name}</span>
           </div>
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
-              onClick={() => {
-                setChangePinOpen((v) => !v);
-                setChangePinMsg('');
-              }}
-              title="Trocar PIN"
-              aria-label="Trocar PIN"
+              onClick={handleLogout}
+              title="Sair ou trocar de conta"
+              aria-label="Sair ou trocar de conta"
               className="p-1.5 rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
             >
-              <KeyRound className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={handleLockNow}
-              title="Bloquear tela"
-              aria-label="Bloquear tela"
-              className="p-1.5 rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-            >
-              <Lock className="w-4 h-4" />
+              <LogOut className="w-4 h-4" />
             </button>
             <button
               type="button"
@@ -533,39 +729,7 @@ export default function NemoAIPage() {
           </div>
         </div>
 
-        {changePinOpen && (
-          <form
-            onSubmit={handleChangePinSubmit}
-            className="p-3 border-b border-zinc-800 bg-zinc-950/70 space-y-2"
-          >
-            <p className="text-xs font-medium text-zinc-200">Trocar PIN ({activeProfile.name})</p>
-            <input
-              type="password"
-              inputMode="numeric"
-              value={currentPinInput}
-              onChange={(e) => setCurrentPinInput(e.target.value)}
-              placeholder="PIN atual"
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 outline-none"
-            />
-            <input
-              type="password"
-              inputMode="numeric"
-              value={newPinInput}
-              onChange={(e) => setNewPinInput(e.target.value)}
-              placeholder="Novo PIN (mín. 4 dígitos)"
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 outline-none"
-            />
-            {changePinMsg && <p className="text-xs text-emerald-400">{changePinMsg}</p>}
-            <button
-              type="submit"
-              className="w-full rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 py-1.5 text-xs font-semibold transition"
-            >
-              Salvar novo PIN
-            </button>
-          </form>
-        )}
-
-        <div className="p-3">
+        <div className="p-3 space-y-2">
           <button
             type="button"
             onClick={handleNewChat}
@@ -574,19 +738,30 @@ export default function NemoAIPage() {
             <Plus className="w-4 h-4" />
             <span>Nova conversa</span>
           </button>
+
+          {conversations.length > 0 && (
+            <button
+              type="button"
+              onClick={handleClearOldConversations}
+              className="w-full flex items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950/60 hover:bg-red-950/30 hover:border-red-900/50 text-zinc-400 hover:text-red-300 px-3 py-1.5 text-xs transition"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Excluir antigas</span>
+            </button>
+          )}
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto px-3 space-y-1">
           {conversations.map((conv) => (
             <div
               key={conv.id}
-              onClick={() => handleSelectConversation(conv.id)}
+              onClick={() => handleSelectConversation(conv)}
               role="button"
               tabIndex={0}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
-                  handleSelectConversation(conv.id);
+                  handleSelectConversation(conv);
                 }
               }}
               className={`group w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs sm:text-sm transition cursor-pointer ${
@@ -623,7 +798,7 @@ export default function NemoAIPage() {
               value={model}
               onChange={(e) => setModel(e.target.value)}
               className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-zinc-100 outline-none"
-     >
+            >
               {MODELS.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.label}
@@ -641,7 +816,8 @@ export default function NemoAIPage() {
         </div>
       </aside>
 
-      <div className="flex-1 flex flex-col min-w-0 min-h-0">
+      <div className="
+        flex-1 flex flex-col min-w-0 min-h-0">
         <header className="h-12 shrink-0 border-b border-zinc-800 bg-zinc-950 px-3 sm:px-4 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <button
@@ -689,7 +865,9 @@ export default function NemoAIPage() {
             {messages.length === 0 && !loading && (
               <div className="my-auto flex flex-col items-center justify-center text-center text-zinc-400 px-2 py-8 space-y-2">
                 <Bot className="w-8 h-8 text-emerald-400" />
-                <h2 className="text-base font-semibold text-zinc-100">Como posso ajudar hoje?</h2>
+                <h2 className="text-base font-semibold text-zinc-100">
+                  Como posso ajudar hoje?
+                </h2>
                 <p className="text-xs text-zinc-400">
                   Escolha um modo abaixo, anexe um arquivo ou digite sua mensagem.
                 </p>
@@ -699,7 +877,9 @@ export default function NemoAIPage() {
             {messages.map((msg, idx) => (
               <div
                 key={msg.id || idx}
-                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                className={`flex ${
+                  msg.role === 'user' ? 'justify-end' : 'justify-start'
+                }`}
               >
                 <div
                   className={`max-w-[88%] sm:max-w-[75%] rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-wrap break-words ${
@@ -765,7 +945,10 @@ export default function NemoAIPage() {
             })}
           </div>
 
-          <form onSubmit={handleSend} className="max-w-3xl mx-auto flex items-center gap-2">
+          <form
+            onSubmit={handleSend}
+            className="max-w-3xl mx-auto flex items-center gap-2"
+          >
             <input
               ref={fileInputRef}
               type="file"
