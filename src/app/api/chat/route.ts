@@ -90,9 +90,9 @@ export async function POST(req: NextRequest) {
       ];
     }
 
-    // 1. GERAÇÃO DE IMAGEM EXCLUSIVA VIA HUGGING FACE (FLUX.1-schnell)
+    // 1. GERAÇÃO DE IMAGEM DEFINITIVA (FLUX.1-schnell via Hugging Face Router)
     const isImageRequestText =
-      /^(?:\/)?(?:imagem|gerar\s+imagem|gera\s+uma?\s+imagem|crie?\s+(?:uma?\s+|a\s+)?imagem|criar\s+(?:uma?\s+|a\s+)?imagem|fa[cç]a?\s+(?:uma?\s+|a\s+)?imagem|desenh[ae]\s+(?:uma?\s+|a\s+)?imagem|gerar\s+(?:uma?\s+|a\s+)?foto|crie?\s+(?:uma?\s+|a\s+)?foto)\b/i.test(
+      /^(?:\/)?(?:imagem|ger[aeo]\s+(?:uma?\s+|a\s+|o\s+)?imagem|gerar\s+(?:uma?\s+|a\s+|o\s+)?imagem|crie?\s+(?:uma?\s+|a\s+|o\s+)?imagem|criar\s+(?:uma?\s+|a\s+|o\s+)?imagem|fa[cç]a?\s+(?:uma?\s+|a\s+|o\s+)?imagem|desenh[ae]\s+(?:uma?\s+|a\s+|o\s+)?imagem|ger[aeo]\s+(?:uma?\s+|a\s+|o\s+)?foto|gerar\s+(?:uma?\s+|a\s+|o\s+)?foto|crie?\s+(?:uma?\s+|a\s+|o\s+)?foto)\b/i.test(
         cleanMessage
       );
 
@@ -103,7 +103,7 @@ export async function POST(req: NextRequest) {
       const rawPrompt =
         cleanMessage
           .replace(
-            /^(?:\/)?(?:imagem|gerar\s+imagem|gera\s+uma?\s+imagem|crie?\s+(?:uma?\s+|a\s+)?imagem|criar\s+(?:uma?\s+|a\s+)?imagem|fa[cç]a?\s+(?:uma?\s+|a\s+)?imagem|desenh[ae]\s+(?:uma?\s+|a\s+)?imagem|gerar\s+(?:uma?\s+|a\s+)?foto|crie?\s+(?:uma?\s+|a\s+)?foto)[:\s-]*/i,
+            /^(?:\/)?(?:imagem|ger[aeo]\s+(?:uma?\s+|a\s+|o\s+)?imagem|gerar\s+(?:uma?\s+|a\s+|o\s+)?imagem|crie?\s+(?:uma?\s+|a\s+|o\s+)?imagem|criar\s+(?:uma?\s+|a\s+|o\s+)?imagem|fa[cç]a?\s+(?:uma?\s+|a\s+|o\s+)?imagem|desenh[ae]\s+(?:uma?\s+|a\s+|o\s+)?imagem|ger[aeo]\s+(?:uma?\s+|a\s+|o\s+)?foto|gerar\s+(?:uma?\s+|a\s+|o\s+)?foto|crie?\s+(?:uma?\s+|a\s+|o\s+)?foto)[:\s-]*/i,
             ''
           )
           .trim() || cleanMessage;
@@ -136,9 +136,6 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      const customEndpoint =
-        process.env.IMAGE_GEN_API_URL?.trim() ||
-        'https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell';
       const customApiKey = process.env.IMAGE_GEN_API_KEY?.trim();
 
       if (!customApiKey) {
@@ -152,22 +149,22 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const fluxEndpoint =
+        'https://router.huggingface.co/fal-ai/fal-ai/flux/schnell';
+
       let imageUrl = '';
       let failDetail = '';
 
       try {
-        const imgResp = await fetch(customEndpoint, {
+        const imgResp = await fetch(fluxEndpoint, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${customApiKey}`,
           },
           body: JSON.stringify({
-            inputs: englishPrompt,
-            parameters: {
-              width: 1024,
-              height: 1024,
-            },
+            prompt: englishPrompt,
+            image_size: 'square_hd',
           }),
         });
 
@@ -180,26 +177,27 @@ export async function POST(req: NextRequest) {
             imageUrl = `data:${contentType};base64,${base64}`;
           } else {
             const imgJson = await imgResp.json();
-            const firstItem = Array.isArray(imgJson?.data)
+            const falImage = Array.isArray(imgJson?.images)
+              ? imgJson.images[0]
+              : null;
+            const firstData = Array.isArray(imgJson?.data)
               ? imgJson.data[0]
               : imgJson;
-            if (typeof firstItem?.url === 'string' && firstItem.url) {
-              imageUrl = firstItem.url;
+
+            if (typeof falImage?.url === 'string' && falImage.url) {
+              imageUrl = falImage.url;
+            } else if (typeof firstData?.url === 'string' && firstData.url) {
+              imageUrl = firstData.url;
             } else if (
-              typeof firstItem?.b64_json === 'string' &&
-              firstItem.b64_json
+              typeof firstData?.b64_json === 'string' &&
+              firstData.b64_json
             ) {
-              imageUrl = `data:image/png;base64,${firstItem.b64_json}`;
+              imageUrl = `data:image/png;base64,${firstData.b64_json}`;
             } else if (
               typeof imgJson?.imageUrl === 'string' &&
               imgJson.imageUrl
             ) {
               imageUrl = imgJson.imageUrl;
-            } else if (
-              typeof imgJson?.dataUrl === 'string' &&
-              imgJson.dataUrl
-            ) {
-              imageUrl = imgJson.dataUrl;
             } else {
               failDetail = `Resposta inesperada: ${JSON.stringify(imgJson).slice(0, 200)}`;
             }
@@ -231,7 +229,7 @@ export async function POST(req: NextRequest) {
           conversation_id: currentConvId,
           role: 'assistant',
           content: `${reply}\n${imageUrl}`,
-          model: 'huggingface-flux',
+          model: 'huggingface-flux-schnell',
         });
       }
 
@@ -239,7 +237,7 @@ export async function POST(req: NextRequest) {
         reply,
         imageUrl,
         conversationId: currentConvId,
-        modelUsed: 'huggingface-flux',
+        modelUsed: 'huggingface-flux-schnell',
       });
     }
 
