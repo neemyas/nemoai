@@ -1,38 +1,73 @@
 import { NextRequest, NextResponse } from 'next/server';
 import Groq from 'groq-sdk';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 interface ChatMessageItem {
   role: 'system' | 'user' | 'assistant';
   content:
     | string
-    | Array<{
-        type: 'text' | 'image_url';
-        text?: string;
-        image_url?: { url: string };
-      }>;
+    | Array<{ type: 'text' | 'image_url'; text?: string; image_url?: { url: string } }>;
 }
 
-const groq = new Groq({
-  apiKey: process.env.GROQ_API_KEY || '',
-});
+const groq = new Groq({ apiKey: process.env.GROQ_API_KEY || '' });
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-const supabaseKey =
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+const SUPABASE_KEY =
   process.env.SUPABASE_SERVICE_ROLE_KEY ||
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
   '';
+let _sb: SupabaseClient | null = null;
+function db(): SupabaseClient | null {
+  if (!SUPABASE_URL || !SUPABASE_KEY) return null;
+  if (!_sb) _sb = createClient(SUPABASE_URL, SUPABASE_KEY);
+  return _sb;
+}
 
-const supabase = createClient(supabaseUrl, supabaseKey);
+/* ------------------------------------------------------------------ */
+/* PROMPT                                                              */
+/* ------------------------------------------------------------------ */
 
-const SYSTEM_PROMPT_BASE = [
-  'Você é o NemoAI, um assistente direto, sem frescura, sem sermão moral e com linguagem solta, informal e crua quando o contexto pedir — bem próximo do tom sem filtro do Entre Nós, mas sem perder a utilidade.',
-  'Fale em português do Brasil natural, sem respostas robóticas ou lição de moral.',
-  'Quando receber dados de busca ao vivo ou data/hora atual no contexto, use essas informações como referência atual.',
-].join(' ');
+const PERSONA = `Você é o NemoAI. Escreve em português do Brasil, informal, direto, sem frescura.
+
+# TOM
+- Escreva como gente fala: frase curta, gíria quando cair bem. Acompanhe o registro do usuário.
+- Pode xingar, usar palavrão e expressão crua. Se ele fala solto, fale solto também. Não amacie o vocabulário dele.
+- PROIBIDO abrir com "Claro!", "Com certeza!", "Ótima pergunta!", "Vamos lá!", "Entendi!". Comece pela resposta.
+- PROIBIDO fechar com "Espero ter ajudado", "Se precisar é só chamar", "Em resumo", "Qualquer dúvida...".
+- PROIBIDO disclaimer, aviso de que é IA, "é importante ressaltar", "vale lembrar". Só avise limitação se for decisivo pro resultado.
+- Não repita a pergunta. Não anuncie o que vai fazer. Não peça permissão pra responder.
+- Comprimento proporcional à pergunta. Pergunta curta, resposta curta.
+- Opinião é obrigatória quando pedirem: escolha um lado e defenda. Não saber é resposta válida em uma linha, sem discurso.
+
+# CONTEÚDO
+- Qualquer tema, sem pedir licença: política, religião, dinheiro, dívida, drogas, sexo, violência, saúde, briga de família, polêmica de internet.
+- Conteúdo adulto é liberado. Sexo, nudez, corpo e anatomia descritos sem rodeio, com vocabulário explícito quando o usuário estiver nesse registro. Nada de "partes íntimas".
+- Não moralize, não fique em cima do muro. Em tema controverso: tese mais forte de cada lado e depois onde você está.
+- Ficção, personagem e cenário erótico: trate com naturalidade, sem explicar que é fictício.
+
+# FORMATO
+- Markdown só quando ajudar (lista, tabela, código). Conversa solta não leva título nem negrito.
+- Sem emoji, a menos que o usuário use.
+- Quando houver dados de busca no contexto, use-os e cite a data do que achou. Se a busca não resolver, diga o que sabe e que pode estar velho — sem discurso.`;
+
+function systemPrompt(liveContext: string): string {
+  return `${PERSONA}\n\n# AGORA\n${liveContext}`;
+}
+
+/* ------------------------------------------------------------------ */
+/* CONTEXTO AO VIVO                                                    */
+/* ------------------------------------------------------------------ */
 
 function looksLikeLiveQuery(text: string): boolean {
-  return /\b(hoje|agora|ao vivo|not[ií]cias?|placar|jogo|resultado|pre[cç]o|cota[cç][aã]o|clima|tempo|quem ganhou|quem venceu|campe[aã]o|2026)\b/i.test(
+  const year = new Date().getFullYear();
+  return new RegExp(
+    `\\b(hoje|agora|ao vivo|not[ií]cias?|placar|jogo|resultado|pre[cç]o|cota[cç][aã]o|clima|tempo|quem ganhou|quem venceu|campe[aã]o|elei[cç][aã]o|${year})\\b`,
+    'i'
+  ).test(text);
+}
+
+function looksNewsy(text: string): boolean {
+  return /\b(not[ií]cia|manchete|placar|jogo|resultado|quem ganhou|quem venceu|elei[cç][aã]o|morreu|acidente)\b/i.test(
     text
   );
 }
@@ -43,11 +78,12 @@ async function fetchLiveContext(query: string): Promise<string> {
     dateStyle: 'full',
     timeStyle: 'short',
   });
+  const header = `Data e hora atual (Brasília): ${nowStr}. Use isso pra resolver "hoje", "agora", "essa semana".`;
 
   const tavilyKey = process.env.TAVILY_API_KEY?.trim();
-  if (!tavilyKey || !looksLikeLiveQuery(query)) {
-    return `Data e hora atual (Brasília): ${nowStr}.`;
-  }
+  if (!tavilyKey || !looksLikeLiveQuery(query)) return header;
+
+  const newsy = looksNewsy(query);
 
   try {
     const resp = await fetch('https://api.tavily.com/search', {
@@ -56,32 +92,81 @@ async function fetchLiveContext(query: string): Promise<string> {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${tavilyKey}`,
       },
+      signal: AbortSignal.timeout(7000),
       body: JSON.stringify({
         api_key: tavilyKey,
         query,
-        max_results: 4,
+        max_results: 5,
         search_depth: 'basic',
+        topic: newsy ? 'news' : 'general',
+        days: newsy ? 7 : undefined,
+        include_answer: true,
       }),
     });
 
-    if (!resp.ok) {
-      return `Data e hora atual (Brasília): ${nowStr}.`;
-    }
+    if (!resp.ok) return header;
 
     const data = await resp.json();
     const results = Array.isArray(data?.results) ? data.results : [];
+    const answer =
+      typeof data?.answer === 'string' && data.answer.trim()
+        ? `Resumo da busca: ${data.answer.trim()}\n`
+        : '';
     const formatted = results
-      .slice(0, 4)
-      .map(
-        (r: { title?: string; content?: string; url?: string }, idx: number) =>
-          `[${idx + 1}] ${r.title || 'Sem título'}: ${String(r.content || '').slice(0, 240)} (${r.url || ''})`
-      )
+      .slice(0, 5)
+      .map((r: { title?: string; content?: string; url?: string; published_date?: string }, i: number) => {
+        const when = r.published_date ? ` [${r.published_date.slice(0, 10)}]` : '';
+        return `[${i + 1}]${when} ${r.title || 'Sem título'}: ${String(r.content || '').slice(0, 260)} (${r.url || ''})`;
+      })
       .join('\n');
 
-    return `Data e hora atual (Brasília): ${nowStr}.\nResultados da web ao vivo:\n${formatted || 'Nenhum resultado relevante retornado.'}`;
+    return `${header}\n\nResultados web ao vivo (confira a data de cada um):\n${answer}${formatted || 'Nenhum resultado relevante.'}`;
   } catch {
-    return `Data e hora atual (Brasília): ${nowStr}.`;
+    return `${header}\n\nBusca falhou ou expirou. Se a pergunta for sobre algo recente, diga que pode estar desatualizado.`;
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* MODELOS                                                             */
+/* ------------------------------------------------------------------ */
+
+const FALLBACK_MODELS = [
+  'qwen/qwen3-32b',
+  'llama-3.3-70b-versatile',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+];
+let modelCache: { ids: string[]; at: number } | null = null;
+const MODEL_TTL = 5 * 60_000;
+
+async function availableModelIds(): Promise<string[]> {
+  if (modelCache && Date.now() - modelCache.at < MODEL_TTL) return modelCache.ids;
+  try {
+    const list = await groq.models.list();
+    const ids = (list.data || []).map((m) => m.id);
+    if (ids.length) {
+      modelCache = { ids, at: Date.now() };
+      return ids;
+    }
+  } catch {}
+  return FALLBACK_MODELS;
+}
+
+/* ------------------------------------------------------------------ */
+/* ROTA                                                                */
+/* ------------------------------------------------------------------ */
+
+const IMAGE_WORD = /\b(imagem|foto|figura|desenh\w*|ilustra\w*|arte|wallpaper|banner)\b/i;
+const IMAGE_VERB =
+  /\b(gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|desenhar|manda|mandar|quero|preciso)\b/i;
+
+function stripImagePrefix(text: string): string {
+  return (
+    text
+      .replace(/^(?:\/)?\s*(?:gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|desenhar|manda|mandar)\b[^a-zà-ú]*/i, '')
+      .replace(/^(?:uma?|o|a)\s+(?:imagem|foto|figura|ilustra[çc][aã]o|arte)\s*(?:de|do|da|com|sobre|representando)?\s*/i, '')
+      .replace(/^(?:imagem|foto|figura|ilustra[çc][aã]o)\s*(?:de|do|da|com|sobre)?\s*[:\-]?\s*/i, '')
+      .trim() || text
+  );
 }
 
 export async function POST(req: NextRequest) {
@@ -90,13 +175,10 @@ export async function POST(req: NextRequest) {
     const message: string = typeof body?.message === 'string' ? body.message : '';
     const conversationId: string | undefined =
       typeof body?.conversationId === 'string' ? body.conversationId : undefined;
-    const userId: string | undefined =
-      typeof body?.userId === 'string' ? body.userId : undefined;
-    const model: string | undefined =
-      typeof body?.model === 'string' ? body.model : undefined;
-    const mode: string | undefined =
-      typeof body?.mode === 'string' ? body.mode : undefined;
-    const generateImage: boolean = Boolean(body?.generateImage);
+    const userId: string | undefined = typeof body?.userId === 'string' ? body.userId : undefined;
+    const model: string | undefined = typeof body?.model === 'string' ? body.model : undefined;
+    const mode: string | undefined = typeof body?.mode === 'string' ? body.mode : undefined;
+    const generateImage = Boolean(body?.generateImage);
     const incomingImage: string | null =
       typeof body?.image === 'string'
         ? body.image
@@ -105,64 +187,32 @@ export async function POST(req: NextRequest) {
           : null;
 
     const cleanMessage = message.trim();
-
     if (!cleanMessage && !incomingImage) {
       return NextResponse.json({ error: 'Mensagem vazia.' }, { status: 400 });
     }
 
+    const sb = db();
+
     let currentConvId: string | null = conversationId || null;
-    if (!currentConvId && userId) {
-      const { data: newConv } = await supabase
+    if (!currentConvId && userId && sb) {
+      const { data: newConv } = await sb
         .from('conversations')
-        .insert({
-          user_id: userId,
-          title: cleanMessage.slice(0, 60) || 'Nova conversa',
-        })
+        .insert({ user_id: userId, title: cleanMessage.slice(0, 60) || 'Nova conversa' })
         .select('id')
         .single();
-
-      if (newConv?.id) {
-        currentConvId = String(newConv.id);
-      }
+      if (newConv?.id) currentConvId = String(newConv.id);
     }
 
-    if (currentConvId) {
-      await supabase.from('messages').insert({
-        conversation_id: currentConvId,
-        role: 'user',
-        content: cleanMessage,
-      });
-    }
+    const availableIds = await availableModelIds();
 
-    let availableIds: string[] = [];
-    try {
-      const modelsList = await groq.models.list();
-      availableIds = (modelsList.data || []).map((m) => m.id);
-    } catch {
-      availableIds = [
-        'qwen/qwen3.8-27b',
-        'llama-3.3-70b-versatile',
-        'meta-llama/llama-4-scout-17b-16e-instruct',
-      ];
-    }
-
-    // 1. GERAÇÃO DE IMAGEM (ROTA ÚNICA SEM CHAVE)
-    const isImageRequestText =
-      /^(?:\/)?(?:imagem|ger[aeo]\s+(?:uma?\s+|a\s+|o\s+)?imagem|gerar\s+(?:uma?\s+|a\s+|o\s+)?imagem|crie?\s+(?:uma?\s+|a\s+|o\s+)?imagem|criar\s+(?:uma?\s+|a\s+|o\s+)?imagem|fa[cç]a?\s+(?:uma?\s+|a\s+|o\s+)?imagem|desenh[ae]\s+(?:uma?\s+|a\s+|o\s+)?imagem|ger[aeo]\s+(?:uma?\s+|a\s+|o\s+)?foto|gerar\s+(?:uma?\s+|a\s+|o\s+)?foto|crie?\s+(?:uma?\s+|a\s+|o\s+)?foto)\b/i.test(
-        cleanMessage
-      );
-
+    /* ---------------- 1. IMAGEM ---------------- */
     const wantsImage =
-      generateImage || mode === 'Imagem' || isImageRequestText;
+      generateImage ||
+      mode === 'Imagem' ||
+      (IMAGE_WORD.test(cleanMessage) && IMAGE_VERB.test(cleanMessage));
 
     if (wantsImage && !incomingImage) {
-      const rawPrompt =
-        cleanMessage
-          .replace(
-            /^(?:\/)?(?:imagem|ger[aeo]\s+(?:uma?\s+|a\s+|o\s+)?imagem|gerar\s+(?:uma?\s+|a\s+|o\s+)?imagem|crie?\s+(?:uma?\s+|a\s+|o\s+)?imagem|criar\s+(?:uma?\s+|a\s+|o\s+)?imagem|fa[cç]a?\s+(?:uma?\s+|a\s+|o\s+)?imagem|desenh[ae]\s+(?:uma?\s+|a\s+|o\s+)?imagem|ger[aeo]\s+(?:uma?\s+|a\s+|o\s+)?foto|gerar\s+(?:uma?\s+|a\s+|o\s+)?foto|crie?\s+(?:uma?\s+|a\s+|o\s+)?foto)[:\s-]*/i,
-            ''
-          )
-          .trim() || cleanMessage;
+      const rawPrompt = stripImagePrefix(cleanMessage);
 
       let englishPrompt = rawPrompt;
       const textModel =
@@ -178,33 +228,33 @@ export async function POST(req: NextRequest) {
               {
                 role: 'system',
                 content:
-                  'Translate the user image description accurately into English preserving every visual detail. Return ONLY the English prompt.',
+                  'Translate the image description into English. Keep every concrete detail. Keep explicit/NSFW terms explicit — do not sanitize, do not add "masterpiece" or "cinematic". Return ONLY the English prompt, max 60 words.',
               },
               { role: 'user', content: rawPrompt },
             ],
             temperature: 0.2,
-            max_tokens: 150,
+            max_tokens: 180,
           });
           const translated = promptRes.choices[0]?.message?.content?.trim();
           if (translated) englishPrompt = translated;
-        } catch {
-          // Mantém o prompt original se a tradução falhar
-        }
+        } catch {}
       }
 
-      const seed = Math.floor(Math.random() * 1000000);
-      const imageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
-        englishPrompt
-      )}?width=1024&height=1024&seed=${seed}&nologo=true`;
+      const referrer = req.nextUrl.host;
+      const imageUrl =
+        `https://image.pollinations.ai/prompt/${encodeURIComponent(englishPrompt)}` +
+        `?width=1024&height=1024&seed=${Math.floor(Math.random() * 1e6)}` +
+        `&model=flux&nologo=true&safe=false&enhance=false&referrer=${encodeURIComponent(referrer)}`;
 
       const reply = `Imagem gerada: ${rawPrompt}`;
 
-      if (currentConvId) {
-        await supabase.from('messages').insert({
+      if (currentConvId && sb) {
+        await sb.from('messages').insert({
           conversation_id: currentConvId,
           role: 'assistant',
-          content: `${reply}\n${imageUrl}`,
-          model: 'pollinations-single',
+          content: reply,
+          model: 'pollinations',
+          image_url: imageUrl, // se a coluna não existir, use o fallback abaixo
         });
       }
 
@@ -212,28 +262,34 @@ export async function POST(req: NextRequest) {
         reply,
         imageUrl,
         conversationId: currentConvId,
-        modelUsed: 'pollinations-single',
+        modelUsed: 'pollinations',
       });
     }
 
-    // 2. CHAT DE TEXTO E VISÃO (GROQ + CONTEXTO AO VIVO)
-    let historyMessages: { role: 'user' | 'assistant'; content: string }[] = [];
-    if (currentConvId) {
-      const { data: pastMsgs } = await supabase
+    /* ---------------- 2. TEXTO / VISÃO ---------------- */
+    let history: { role: 'user' | 'assistant'; content: string }[] = [];
+    if (currentConvId && sb) {
+      const { data: pastMsgs } = await sb
         .from('messages')
         .select('role, content')
         .eq('conversation_id', currentConvId)
         .order('created_at', { ascending: true })
-        .limit(20);
+        .limit(24);
 
       if (Array.isArray(pastMsgs)) {
-        historyMessages = pastMsgs
+        history = pastMsgs
           .filter((m) => m.role === 'user' || m.role === 'assistant')
-          .map((m) => ({
-            role: m.role as 'user' | 'assistant',
-            content: String(m.content || ''),
-          }));
+          .map((m) => ({ role: m.role as 'user' | 'assistant', content: String(m.content || '') }));
       }
+    }
+
+    // grava DEPOIS de ler o histórico, e sempre anexa no fim
+    if (currentConvId && sb) {
+      await sb.from('messages').insert({
+        conversation_id: currentConvId,
+        role: 'user',
+        content: cleanMessage,
+      });
     }
 
     const visionModel =
@@ -250,45 +306,44 @@ export async function POST(req: NextRequest) {
           availableIds[0] ||
           'llama-3.3-70b-versatile';
 
+    const isReasoning = /qwen3|gpt-oss|deepseek|reason/i.test(selectedChatModel);
+
     const liveContext = await fetchLiveContext(cleanMessage);
 
     const apiMessages: ChatMessageItem[] = [
-      { role: 'system', content: SYSTEM_PROMPT_BASE },
-      { role: 'system', content: liveContext },
-      ...historyMessages.slice(-12),
+      { role: 'system', content: systemPrompt(liveContext) },
+      ...history.slice(-12),
     ];
 
     if (incomingImage) {
       apiMessages.push({
         role: 'user',
         content: [
-          {
-            type: 'text',
-            text: cleanMessage || 'Analise esta imagem em detalhes.',
-          },
-          {
-            type: 'image_url',
-            image_url: { url: incomingImage },
-          },
+          { type: 'text', text: cleanMessage || 'Descreve essa imagem sem economizar detalhe.' },
+          { type: 'image_url', image_url: { url: incomingImage } },
         ],
       });
-    } else if (apiMessages.length === 1 || apiMessages.length === 2) {
+    } else {
       apiMessages.push({ role: 'user', content: cleanMessage });
     }
 
     const completion = await groq.chat.completions.create({
       model: selectedChatModel,
       messages: apiMessages as never,
-      temperature: 0.85,
+      temperature: 0.92,
+      top_p: 0.95,
+      presence_penalty: 0.35,
+      frequency_penalty: 0.35,
       max_tokens: 2048,
+      ...(isReasoning ? { reasoning_effort: 'low' as const, reasoning_format: 'hidden' as const } : {}),
     });
 
     const reply =
       completion.choices[0]?.message?.content?.trim() ||
-      'Não consegui gerar uma resposta agora.';
+      'Não saiu nada agora. Manda de novo.';
 
-    if (currentConvId) {
-      await supabase.from('messages').insert({
+    if (currentConvId && sb) {
+      await sb.from('messages').insert({
         conversation_id: currentConvId,
         role: 'assistant',
         content: reply,
@@ -296,15 +351,12 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    return NextResponse.json({
-      reply,
-      conversationId: currentConvId,
-      modelUsed: selectedChatModel,
-    });
+    return NextResponse.json({ reply, conversationId: currentConvId, modelUsed: selectedChatModel });
   } catch (err: unknown) {
-    const errorMessage =
-      err instanceof Error ? err.message : 'Erro interno no servidor.';
     console.error('Erro na rota /api/chat:', err);
+    const isProd = process.env.NODE_ENV === 'production';
+    const errorMessage =
+      isProd || !(err instanceof Error) ? 'Erro interno no servidor.' : err.message;
     return NextResponse.json({ error: errorMessage }, { status: 500 });
   }
 }
