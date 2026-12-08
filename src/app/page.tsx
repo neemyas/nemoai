@@ -223,7 +223,7 @@ export default function NemoAIPage() {
 
   if (unlocked === null) {
     return (
-      <main className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
+      <main className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
         <p className="text-sm text-zinc-400">Verificando acesso ao NemoAI...</p>
       </main>
     );
@@ -231,7 +231,7 @@ export default function NemoAIPage() {
 
   if (!unlocked) {
     return (
-      <main className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
+      <main className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
         <form
           onSubmit={handleUnlock}
           className="w-full max-w-xs rounded-2xl border border-zinc-800 bg-zinc-900 p-6 space-y-4 shadow-xl"
@@ -266,7 +266,7 @@ export default function NemoAIPage() {
   }
 
   return (
-    <div className="flex h-screen bg-zinc-950 text-zinc-100 overflow-hidden">
+    <div className="flex h-dvh w-full bg-zinc-950 text-zinc-100 overflow-hidden">
       {sidebarOpen && (
         <div
           onClick={() => setSidebarOpen(false)}
@@ -275,16 +275,17 @@ export default function NemoAIPage() {
       )}
 
       <aside
-        className={`fixed md:static inset-y-0 left-0 z-30 w-72 bg-zinc-900 border-r border-zinc-800 flex flex-col transition-transform duration-200 ${
+        className={`fixed md:static inset-y-0 left-0 z-30 w-64 shrink-0 bg-zinc-900 border-r border-zinc-800 flex flex-col min-h-0 transition-transform duration-200 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
         }`}
       >
-        <div className="p-4 border-b border-zinc-800 flex items-center justify-between">
-          <div className="flex items-center gap-2 font-semibold text-base">
-            <Sparkles className="w-5 h-5 text-emerald-400" />
+        <div className="p-3.5 border-b border-zinc-800 flex items-center justify-between">
+          <div className="flex items-center gap-2 font-semibold text-sm">
+            <Sparkles className="w-4 h-4 text-emerald-400" />
             <span>NemoAI</span>
           </div>
           <button
+            type="button"
             onClick={() => setSidebarOpen(false)}
             className="md:hidden p-1 text-zinc-400 hover:text-zinc-100"
             aria-label="Fechar menu"
@@ -295,20 +296,22 @@ export default function NemoAIPage() {
 
         <div className="p-3">
           <button
+            type="button"
             onClick={handleNewChat}
-            className="w-full flex items-center justify-center gap-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 px-3 py-2.5 text-sm font-medium transition"
+            className="w-full flex items-center justify-center gap-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 px-3 py-2 text-xs sm:text-sm font-medium transition"
           >
             <Plus className="w-4 h-4" />
             <span>Nova conversa</span>
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-3 space-y-1">
+        <div className="flex-1 min-h-0 overflow-y-auto px-3 space-y-1">
           {conversations.map((conv) => (
             <button
+              type="button"
               key={conv.id}
               onClick={() => handleSelectConversation(conv.id)}
-              className={`w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm transition truncate ${
+              className={`w-full flex items-center gap-2 rounded-xl px-3 py-2 text-left text-xs sm:text-sm transition truncate ${
                 currentConvId === conv.id
                   ? 'bg-zinc-800 text-zinc-100'
                   : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'
@@ -320,9 +323,9 @@ export default function NemoAIPage() {
           ))}
         </div>
 
-        <div className="p-3 border-t border-zinc-800 space-y-3">
+        <div className="p-3 border-t border-zinc-800 space-y-2.5">
           <div>
-            <label className="flex items-center gap-1.5 text-xs text-zinc-400 mb-1.5">
+            <label className="flex items-center gap-1.5 text-xs text-zinc-400 mb-1">
               <Cpu className="w-3.5 h-3.5" />
               <span>Modelo</span>
             </label>
@@ -346,10 +349,11 @@ export default function NemoAIPage() {
         </div>
       </aside>
 
-      <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-14 border-b border-zinc-800 bg-zinc-950/90 px-4 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        <header className="h-12 shrink-0 border-b border-zinc-800 bg-zinc-950 px-3 sm:px-4 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <button
+              type="button"
               onClick={() => setSidebarOpen(true)}
               className="md:hidden p-1.5 rounded-lg text-zinc-300 hover:bg-zinc-800"
               aria-label="Abrir menu"
@@ -357,12 +361,56 @@ export default function NemoAIPage() {
               <Menu className="w-5 h-5" />
             </button>
             <span className="font-semibold text-sm truncate">NemoAI</span>
-            <span className="hidden sm:inline-block text-xs px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300">
-              {mode}
-            </span>
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto">
+          <span className="text-xs px-2.5 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300 shrink-0">
+            {mode}
+          </span>
+        </header>
+
+        <main className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 py-4">
+          <div className="max-w-3xl mx-auto h-full flex flex-col space-y-3">
+            {messages.length === 0 && !loading && (
+              <div className="my-auto flex flex-col items-center justify-center text-center text-zinc-400 px-2 py-8 space-y-2">
+                <Sparkles className="w-7 h-7 text-emerald-400" />
+                <h2 className="text-base font-semibold text-zinc-100">Como posso ajudar hoje?</h2>
+                <p className="text-xs text-zinc-400">
+                  Escolha um modo abaixo ou digite sua mensagem.
+                </p>
+              </div>
+            )}
+
+            {messages.map((msg, idx) => (
+              <div
+                key={msg.id || idx}
+                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+              >
+                <div
+                  className={`max-w-[88%] sm:max-w-[75%] rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-wrap break-words ${
+                    msg.role === 'user'
+                      ? 'bg-emerald-500 text-zinc-950 font-medium'
+                      : 'bg-zinc-900 text-zinc-100 border border-zinc-800'
+                  }`}
+                >
+                  {msg.content}
+                </div>
+              </div>
+            ))}
+
+            {loading && (
+              <div className="flex justify-start">
+                <div className="rounded-2xl bg-zinc-900 border border-zinc-800 px-3.5 py-2 text-xs text-zinc-400">
+                  Pensando...
+                </div>
+              </div>
+            )}
+
+            <div ref={messagesEndRef} />
+          </div>
+        </main>
+
+        <div className="shrink-0 border-t border-zinc-800 bg-zinc-950 px-3 sm:px-4 py-2.5 space-y-2">
+          <div className="max-w-3xl mx-auto flex items-center gap-2 overflow-x-auto pb-0.5">
             {QUICK_MODES.map((item) => {
               const Icon = item.icon;
               const active = mode === item.id;
@@ -371,7 +419,7 @@ export default function NemoAIPage() {
                   key={item.id}
                   type="button"
                   onClick={() => setMode(active ? 'Padrão' : item.id)}
-                  className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition shrink-0 ${
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition shrink-0 ${
                     active
                       ? 'bg-emerald-500 text-zinc-950'
                       : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800 border border-zinc-800'
@@ -383,69 +431,25 @@ export default function NemoAIPage() {
               );
             })}
           </div>
-        </header>
 
-        <main className="flex-1 overflow-y-auto p-4 space-y-4">
-          {messages.length === 0 && !loading && (
-            <div className="h-full flex flex-col items-center justify-center text-center text-zinc-400 max-w-md mx-auto space-y-2">
-              <Sparkles className="w-8 h-8 text-emerald-400" />
-              <h2 className="text-base font-semibold text-zinc-100">Como posso ajudar hoje?</h2>
-              <p className="text-xs text-zinc-400">
-                Escolha um modo rápido no topo, troque o modelo na barra lateral ou mande sua mensagem abaixo.
-              </p>
-            </div>
-          )}
-
-          {messages.map((msg, idx) => (
-            <div
-              key={msg.id || idx}
-              className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-            >
-              <div
-                className={`max-w-[85%] md:max-w-[70%] rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap break-words ${
-                  msg.role === 'user'
-                    ? 'bg-emerald-500 text-zinc-950 font-medium'
-                    : 'bg-zinc-900 text-zinc-100 border border-zinc-800'
-                }`}
-              >
-                {msg.content}
-              </div>
-            </div>
-          ))}
-
-          {loading && (
-            <div className="flex justify-start">
-              <div className="rounded-2xl bg-zinc-900 border border-zinc-800 px-4 py-2.5 text-xs text-zinc-400">
-                Pensando...
-              </div>
-            </div>
-          )}
-
-          <div ref={messagesEndRef} />
-        </main>
-
-        <form
-          onSubmit={handleSend}
-          className="p-3 md:p-4 border-t border-zinc-800 bg-zinc-950"
-        >
-          <div className="max-w-4xl mx-auto flex items-center gap-2">
+          <form onSubmit={handleSend} className="max-w-3xl mx-auto flex items-center gap-2">
             <input
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Digite sua mensagem para o NemoAI..."
-              className="flex-1 rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-emerald-400"
+              className="flex-1 min-w-0 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-emerald-400"
             />
             <button
               type="submit"
               disabled={loading || !input.trim()}
-              className="rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 p-2.5 transition disabled:opacity-40"
+              className="shrink-0 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 p-2.5 transition disabled:opacity-40"
               aria-label="Enviar mensagem"
             >
               <Send className="w-4 h-4" />
             </button>
-          </div>
-        </form>
+          </form>
+        </div>
       </div>
     </div>
   );
