@@ -15,11 +15,23 @@ import {
   Bot,
   Lock,
   Trash2,
+  KeyRound,
 } from 'lucide-react';
 
-// Altere este PIN para o código secreto que você quiser usar
-const PIN_SECRETO = '1234';
-const STORAGE_UNLOCK_KEY = 'nemoai_unlocked_v1';
+type UserProfile = {
+  id: string;
+  name: string;
+  pin: string;
+  defaultConvId?: string;
+};
+
+const DEFAULT_PROFILES: UserProfile[] = [
+  { id: 'user-1', name: 'Principal', pin: '1234' },
+  { id: 'user-2', name: 'Convidado', pin: '5678' },
+];
+
+const STORAGE_PROFILES_KEY = 'nemoai_profiles_v1';
+const STORAGE_ACTIVE_PROFILE_KEY = 'nemoai_active_profile_v1';
 
 type Message = {
   id?: string;
@@ -30,6 +42,7 @@ type Message = {
 type Conversation = {
   id: string;
   title: string;
+  profileId?: string;
 };
 
 const MODELS = [
@@ -45,10 +58,16 @@ const QUICK_MODES = [
 ];
 
 export default function NemoAIPage() {
-  const [unlocked, setUnlocked] = useState(false);
+  const [profiles, setProfiles] = useState<UserProfile[]>(DEFAULT_PROFILES);
+  const [activeProfile, setActiveProfile] = useState<UserProfile | null>(null);
   const [pin, setPin] = useState('');
   const [pinError, setPinError] = useState('');
   const [pinLoading, setPinLoading] = useState(false);
+
+  const [changePinOpen, setChangePinOpen] = useState(false);
+  const [currentPinInput, setCurrentPinInput] = useState('');
+  const [newPinInput, setNewPinInput] = useState('');
+  const [changePinMsg, setChangePinMsg] = useState('');
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [currentConvId, setCurrentConvId] = useState<string | null>(null);
@@ -64,24 +83,50 @@ export default function NemoAIPage() {
 
   useEffect(() => {
     try {
-      const saved = window.sessionStorage.getItem(STORAGE_UNLOCK_KEY);
-      if (saved === '1') {
-        setUnlocked(true);
+      const rawProfiles = window.localStorage.getItem(STORAGE_PROFILES_KEY);
+      let loadedProfiles = DEFAULT_PROFILES;
+      if (rawProfiles) {
+        const parsed = JSON.parse(rawProfiles);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          loadedProfiles = parsed;
+          setProfiles(parsed);
+        }
+      }
+
+      const activeId = window.sessionStorage.getItem(STORAGE_ACTIVE_PROFILE_KEY);
+      if (activeId) {
+        const found = loadedProfiles.find((p) => p.id === activeId);
+        if (found) {
+          setActiveProfile(found);
+        }
       }
     } catch {
-      setUnlocked(false);
+      setProfiles(DEFAULT_PROFILES);
     }
   }, []);
 
   useEffect(() => {
-    if (unlocked) {
-      loadConversations();
+    if (activeProfile) {
+      loadConversations(activeProfile);
+    } else {
+      setConversations([]);
+      setCurrentConvId(null);
+      setMessages([]);
     }
-  }, [unlocked]);
+  }, [activeProfile]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading]);
+
+  function saveProfiles(next: UserProfile[]) {
+    setProfiles(next);
+    try {
+      window.localStorage.setItem(STORAGE_PROFILES_KEY, JSON.stringify(next));
+    } catch {
+      // Ignora erro de storage
+    }
+  }
 
   function handleUnlock(e: React.FormEvent) {
     e.preventDefault();
@@ -89,42 +134,97 @@ export default function NemoAIPage() {
     setPinLoading(true);
 
     const typed = pin.trim();
-    if (!typed || typed !== PIN_SECRETO) {
+    const matched = profiles.find((item) => item.pin === typed);
+
+    if (!typed || !matched) {
       setPinError('PIN incorreto.');
       setPinLoading(false);
       return;
     }
 
     try {
-      window.sessionStorage.setItem(STORAGE_UNLOCK_KEY, '1');
+      window.sessionStorage.setItem(STORAGE_ACTIVE_PROFILE_KEY, matched.id);
     } catch {
-      // Ignora bloqueio de storage
+      // Ignora erro de storage
     }
 
     setPin('');
-    setUnlocked(true);
+    setActiveProfile(matched);
+    if (matched.defaultConvId) {
+      setCurrentConvId(matched.defaultConvId);
+    } else {
+      setCurrentConvId(null);
+      setMessages([]);
+    }
     setPinLoading(false);
   }
 
   function handleLockNow() {
     try {
-      window.sessionStorage.removeItem(STORAGE_UNLOCK_KEY);
+      window.sessionStorage.removeItem(STORAGE_ACTIVE_PROFILE_KEY);
     } catch {
-      // Ignora bloqueio de storage
+      // Ignora erro de storage
     }
-    setUnlocked(false);
+    setActiveProfile(null);
+    setChangePinOpen(false);
     setSidebarOpen(false);
   }
 
-  async function loadConversations() {
+  function handleChangePinSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setChangePinMsg('');
+
+    if (!activeProfile) return;
+
+    if (currentPinInput.trim() !== activeProfile.pin) {
+      setChangePinMsg('PIN atual incorreto.');
+      return;
+    }
+
+    const nextPin = newPinInput.trim();
+    if (nextPin.length < 4) {
+      setChangePinMsg('Use pelo menos 4 caracteres no novo PIN.');
+      return;
+    }
+
+    const pinInUse = profiles.some((p) => p.id !== activeProfile.id && p.pin === nextPin);
+    if (pinInUse) {
+      setChangePinMsg('Esse PIN já pertence a outro usuário.');
+      return;
+    }
+
+    const updatedProfile: UserProfile = { ...activeProfile, pin: nextPin };
+    const updatedList = profiles.map((p) => (p.id === activeProfile.id ? updatedProfile : p));
+    saveProfiles(updatedList);
+    setActiveProfile(updatedProfile);
+    setCurrentPinInput('');
+    setNewPinInput('');
+    setChangePinMsg('PIN atualizado com sucesso.');
+  }
+
+  async function loadConversations(profile: UserProfile) {
     try {
-      const res = await fetch('/api/conversations', { cache: 'no-store' });
+      const url = `/api/conversations?profileId=${encodeURIComponent(profile.id)}`;
+      const res = await fetch(url, { cache: 'no-store' });
       if (!res.ok) return;
       const data = await res.json();
-      if (Array.isArray(data)) {
-        setConversations(data);
-      } else if (Array.isArray(data?.conversations)) {
-        setConversations(data.conversations);
+      const rawList = Array.isArray(data)
+        ? data
+        : Array.isArray(data?.conversations)
+        ? data.conversations
+        : [];
+
+      const filtered = rawList.filter(
+        (c: Conversation) => !c.profileId || c.profileId === profile.id
+      );
+      setConversations(filtered);
+
+      if (filtered.length > 0 && !currentConvId) {
+        const firstId = profile.defaultConvId || filtered[0].id;
+        const exists = filtered.some((c: Conversation) => c.id === firstId);
+        if (exists) {
+          handleSelectConversation(firstId);
+        }
       }
     } catch {
       // Mantém lista atual se rota não responder
@@ -136,7 +236,8 @@ export default function NemoAIPage() {
     setSidebarOpen(false);
     setLoading(true);
     try {
-      const res = await fetch(`/api/conversations/${convId}`, { cache: 'no-store' });
+      const query = activeProfile ? `?profileId=${encodeURIComponent(activeProfile.id)}` : '';
+      const res = await fetch(`/api/conversations/${convId}${query}`, { cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data?.messages)) {
@@ -156,11 +257,12 @@ export default function NemoAIPage() {
     setDeletingConvId(convId);
 
     try {
-      await fetch(`/api/conversations/${convId}`, {
+      const query = activeProfile ? `?profileId=${encodeURIComponent(activeProfile.id)}` : '';
+      await fetch(`/api/conversations/${convId}${query}`, {
         method: 'DELETE',
       });
     } catch {
-      // Remove localmente mesmo se o endpoint não retornar corpo
+      // Remove localmente mesmo se rota não retornar corpo
     } finally {
       setConversations((prev) => prev.filter((item) => item.id !== convId));
       if (currentConvId === convId) {
@@ -180,7 +282,7 @@ export default function NemoAIPage() {
   async function handleSend(e?: React.FormEvent) {
     if (e) e.preventDefault();
     const text = input.trim();
-    if (!text || loading) return;
+    if (!text || loading || !activeProfile) return;
 
     const nextMessages: Message[] = [...messages, { role: 'user', content: text }];
     setMessages(nextMessages);
@@ -195,6 +297,8 @@ export default function NemoAIPage() {
           message: text,
           messages: nextMessages,
           conversationId: currentConvId,
+          profileId: activeProfile.id,
+          profileName: activeProfile.name,
           model,
           mode,
         }),
@@ -204,7 +308,13 @@ export default function NemoAIPage() {
 
       if (data?.conversationId && !currentConvId) {
         setCurrentConvId(data.conversationId);
-        loadConversations();
+        const updatedProfile = { ...activeProfile, defaultConvId: data.conversationId };
+        const updatedList = profiles.map((p) =>
+          p.id === activeProfile.id ? updatedProfile : p
+        );
+        saveProfiles(updatedList);
+        setActiveProfile(updatedProfile);
+        loadConversations(updatedProfile);
       }
 
       const replyText =
@@ -226,7 +336,7 @@ export default function NemoAIPage() {
     }
   }
 
-  if (!unlocked) {
+  if (!activeProfile) {
     return (
       <main className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
         <form
@@ -239,7 +349,7 @@ export default function NemoAIPage() {
             <h1 className="text-base font-semibold">NemoAI — Acesso Restrito</h1>
           </div>
           <p className="text-xs text-zinc-400">
-            Digite seu PIN para ver suas conversas e usar a IA.
+            Digite seu PIN para abrir a conversa do seu usuário.
           </p>
           <input
             type="password"
@@ -278,11 +388,23 @@ export default function NemoAIPage() {
         }`}
       >
         <div className="p-3.5 border-b border-zinc-800 flex items-center justify-between">
-          <div className="flex items-center gap-2 font-semibold text-sm">
-            <Bot className="w-4 h-4 text-emerald-400" />
-            <span>NemoAI</span>
+          <div className="flex items-center gap-2 font-semibold text-sm min-w-0">
+            <Bot className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span className="truncate">NemoAI · {activeProfile.name}</span>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setChangePinOpen((v) => !v);
+                setChangePinMsg('');
+              }}
+              title="Trocar PIN"
+              aria-label="Trocar PIN"
+              className="p-1.5 rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              <KeyRound className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={handleLockNow}
@@ -302,6 +424,38 @@ export default function NemoAIPage() {
             </button>
           </div>
         </div>
+
+        {changePinOpen && (
+          <form
+            onSubmit={handleChangePinSubmit}
+            className="p-3 border-b border-zinc-800 bg-zinc-950/70 space-y-2"
+          >
+            <p className="text-xs font-medium text-zinc-200">Trocar PIN ({activeProfile.name})</p>
+            <input
+              type="password"
+              inputMode="numeric"
+              value={currentPinInput}
+              onChange={(e) => setCurrentPinInput(e.target.value)}
+              placeholder="PIN atual"
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 outline-none"
+            />
+            <input
+              type="password"
+              inputMode="numeric"
+              value={newPinInput}
+              onChange={(e) => setNewPinInput(e.target.value)}
+              placeholder="Novo PIN (mín. 4 dígitos)"
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 outline-none"
+            />
+            {changePinMsg && <p className="text-xs text-emerald-400">{changePinMsg}</p>}
+            <button
+              type="submit"
+              className="w-full rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 py-1.5 text-xs font-semibold transition"
+            >
+              Salvar novo PIN
+            </button>
+          </form>
+        )}
 
         <div className="p-3">
           <button
