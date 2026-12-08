@@ -19,6 +19,7 @@ import {
   Mail,
   Lock,
   UserPlus,
+  ImagePlus,
 } from 'lucide-react';
 
 type UserAccount = {
@@ -32,6 +33,7 @@ type Message = {
   id?: string;
   role: 'user' | 'assistant';
   content: string;
+  imageSrc?: string;
   attachmentName?: string;
 };
 
@@ -51,8 +53,19 @@ function getConvStorageKey(userId: string) {
   return `nemoai_convs_${userId}_v2`;
 }
 
+function getDeletedConvKey(userId: string) {
+  return `nemoai_deleted_convs_${userId}_v2`;
+}
+
 function getMemoryNotesKey(userId: string) {
   return `nemoai_memory_notes_${userId}_v2`;
+}
+
+function isUuid(value: string | null | undefined): boolean {
+  if (!value) return false;
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+    value
+  );
 }
 
 type AttachedFile = {
@@ -73,6 +86,7 @@ const QUICK_MODES = [
   { id: 'Código', label: 'Código', icon: Terminal },
   { id: 'Rotina', label: 'Rotina', icon: Calendar },
   { id: 'Estudos', label: 'Estudos', icon: BookOpen },
+  { id: 'Imagem', label: 'Imagem', icon: ImagePlus },
 ];
 
 export default function NemoAIPage() {
@@ -91,6 +105,7 @@ export default function NemoAIPage() {
   const [attachedFile, setAttachedFile] = useState<AttachedFile | null>(null);
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [deletedConvIds, setDeletedConvIds] = useState<string[]>([]);
   const [currentConvId, setCurrentConvId] = useState<string | null>(null);
   const [deletingConvId, setDeletingConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -120,10 +135,8 @@ export default function NemoAIPage() {
         const found = validAccounts.find((u) => u.id === savedSessionId);
         if (found) {
           setCurrentUser(found);
-        } else if (validAccounts.length > 0) {
-          setAuthMode('login');
         } else {
-          setAuthMode('register');
+          setAuthMode(validAccounts.length > 0 ? 'login' : 'register');
         }
       } else {
         setAuthMode(validAccounts.length > 0 ? 'login' : 'register');
@@ -135,20 +148,30 @@ export default function NemoAIPage() {
       setAuthReady(true);
     }
   }, []);
-
   useEffect(() => {
     if (!currentUser) {
       setConversations([]);
+      setDeletedConvIds([]);
       setCurrentConvId(null);
       setMessages([]);
       setMemoryNotes([]);
       return;
     }
 
+    let excludedIds: string[] = [];
     try {
+      const rawDeleted = window.localStorage.getItem(getDeletedConvKey(currentUser.id));
+      const parsedDeleted = rawDeleted ? JSON.parse(rawDeleted) : [];
+      if (Array.isArray(parsedDeleted)) {
+        excludedIds = parsedDeleted;
+        setDeletedConvIds(parsedDeleted);
+      }
+
       const rawConvs = window.localStorage.getItem(getConvStorageKey(currentUser.id));
       const localConvs: Conversation[] = rawConvs ? JSON.parse(rawConvs) : [];
-      const validConvs = Array.isArray(localConvs) ? localConvs : [];
+      const validConvs = Array.isArray(localConvs)
+        ? localConvs.filter((c) => !excludedIds.includes(c.id))
+        : [];
       setConversations(validConvs);
 
       const rawNotes = window.localStorage.getItem(getMemoryNotesKey(currentUser.id));
@@ -156,12 +179,13 @@ export default function NemoAIPage() {
       setMemoryNotes(Array.isArray(parsedNotes) ? parsedNotes : []);
     } catch {
       setConversations([]);
+      setDeletedConvIds([]);
       setMemoryNotes([]);
     }
 
     setCurrentConvId(null);
     setMessages([]);
-    loadRemoteConversations(currentUser);
+    loadRemoteConversations(currentUser, excludedIds);
   }, [currentUser]);
 
   useEffect(() => {
@@ -184,6 +208,18 @@ export default function NemoAIPage() {
     } catch {
       // Ignora erro de storage
     }
+  }
+
+  function recordDeletedConvIds(userId: string, idsToAdd: string[]) {
+    setDeletedConvIds((prev) => {
+      const merged = Array.from(new Set([...prev, ...idsToAdd]));
+      try {
+        window.localStorage.setItem(getDeletedConvKey(userId), JSON.stringify(merged));
+      } catch {
+        // Ignora erro de storage
+      }
+      return merged;
+    });
   }
 
   function appendMemoryNote(userId: string, text: string) {
@@ -234,8 +270,7 @@ export default function NemoAIPage() {
         return;
       }
 
-      const displayName =
-        nameInput.trim() || cleanEmail.split('@')[0] || 'Usuário';
+      const displayName = nameInput.trim() || cleanEmail.split('@')[0] || 'Usuário';
       const newAccount: UserAccount = {
         id: `acc_${Date.now()}`,
         name: displayName,
@@ -243,8 +278,7 @@ export default function NemoAIPage() {
         password: cleanPass,
       };
 
-      const nextAccounts = [...accounts, newAccount];
-      persistAccounts(nextAccounts);
+      persistAccounts([...accounts, newAccount]);
       try {
         window.localStorage.setItem(STORAGE_SESSION_KEY, newAccount.id);
       } catch {
@@ -320,7 +354,7 @@ export default function NemoAIPage() {
     e.target.value = '';
   }
 
-  async function loadRemoteConversations(user: UserAccount) {
+  async function loadRemoteConversations(user: UserAccount, excludedIds: string[] = []) {
     try {
       const url = `/api/conversations?userId=${encodeURIComponent(
         user.id
@@ -334,22 +368,26 @@ export default function NemoAIPage() {
         ? data.conversations
         : [];
 
-      if (rawList.length > 0) {
+      const filteredRemote = rawList.filter(
+        (c: Conversation) => c?.id && !excludedIds.includes(c.id)
+      );
+
+      if (filteredRemote.length > 0) {
         setConversations((prev) => {
           const map = new Map<string, Conversation>();
-          for (const item of prev) map.set(item.id, item);
-          for (const item of rawList) {
-            if (item?.id) {
-              const existing = map.get(item.id);
-              map.set(item.id, {
-                ...existing,
-                ...item,
-                messages:
-                  Array.isArray(item.messages) && item.messages.length > 0
-                    ? item.messages
-                    : existing?.messages,
-              });
-            }
+          for (const item of prev) {
+            if (!excludedIds.includes(item.id)) map.set(item.id, item);
+          }
+          for (const item of filteredRemote) {
+            const existing = map.get(item.id);
+            map.set(item.id, {
+              ...existing,
+              ...item,
+              messages:
+                Array.isArray(item.messages) && item.messages.length > 0
+                  ? item.messages
+                  : existing?.messages,
+            });
           }
           const merged = Array.from(map.values());
           try {
@@ -377,6 +415,8 @@ export default function NemoAIPage() {
     } else {
       setMessages([]);
     }
+
+    if (!isUuid(conv.id)) return;
 
     setLoading(true);
     try {
@@ -410,13 +450,17 @@ export default function NemoAIPage() {
     if (deletingConvId || !currentUser) return;
     setDeletingConvId(convId);
 
+    recordDeletedConvIds(currentUser.id, [convId]);
+
     try {
-      const query = `?userId=${encodeURIComponent(currentUser.id)}`;
-      await fetch(`/api/conversations/${convId}${query}`, {
-        method: 'DELETE',
-      });
+      if (isUuid(convId)) {
+        const query = `?userId=${encodeURIComponent(currentUser.id)}`;
+        await fetch(`/api/conversations/${convId}${query}`, {
+          method: 'DELETE',
+        });
+      }
     } catch {
-      // Remove localmente mesmo se rota não retornar corpo
+      // Ignora erro remoto pois já removeu localmente
     } finally {
       const nextList = conversations.filter((item) => item.id !== convId);
       persistConversations(currentUser.id, nextList);
@@ -432,7 +476,11 @@ export default function NemoAIPage() {
     if (!currentUser || conversations.length === 0) return;
 
     const toDelete = conversations.filter((c) => c.id !== currentConvId);
+    const idsToDelete = toDelete.map((c) => c.id);
+    recordDeletedConvIds(currentUser.id, idsToDelete);
+
     for (const item of toDelete) {
+      if (!isUuid(item.id)) continue;
       try {
         await fetch(
           `/api/conversations/${item.id}?userId=${encodeURIComponent(currentUser.id)}`,
@@ -455,17 +503,25 @@ export default function NemoAIPage() {
     setAttachedFile(null);
     setSidebarOpen(false);
   }
-
-  async function handleSend(e?: React.FormEvent) {
+    async function handleSend(e?: React.FormEvent) {
     if (e) e.preventDefault();
     const rawText = input.trim();
     if ((!rawText && !attachedFile) || loading || !currentUser) return;
 
     const currentFile = attachedFile;
+    const isImageFile = Boolean(currentFile && currentFile.type.startsWith('image/'));
+    const wantsImageGen =
+      mode === 'Imagem' ||
+      /^\/?(imagem|gerar imagem|crie uma imagem|gera uma imagem)\b/i.test(rawText);
+
     let combinedMessage = rawText;
 
     if (currentFile) {
-      if (currentFile.textContent) {
+      if (isImageFile) {
+        combinedMessage = `${
+          rawText || 'Leia e descreva o que aparece nesta imagem em detalhes:'
+        }\n\n[Imagem anexada: ${currentFile.name}]`;
+      } else if (currentFile.textContent) {
         const snippet = currentFile.textContent.slice(0, 12000);
         combinedMessage = `${rawText || 'Analise o arquivo enviado:'}\n\n[Arquivo: ${
           currentFile.name
@@ -481,38 +537,39 @@ export default function NemoAIPage() {
     }
 
     const displayContent = currentFile
-      ? `${rawText ? `${rawText}\n` : ''}📎 ${currentFile.name}`
-      : combinedMessage;
+      ? `${rawText ? `${rawText}\n` : ''}${isImageFile ? '🖼️' : '📎'} ${currentFile.name}`
+      : rawText;
 
     const nextMessages: Message[] = [
       ...messages,
       {
         role: 'user',
         content: displayContent,
+        imageSrc: isImageFile ? currentFile?.dataUrl : undefined,
         attachmentName: currentFile?.name,
       },
     ];
 
-    const convIdToUse = currentConvId || `conv_${Date.now()}`;
-    const titlePreview =
-      (rawText || currentFile?.name || 'Conversa').slice(0, 36);
+    const localConvId = isUuid(currentConvId)
+      ? currentConvId!
+      : currentConvId || `conv_${Date.now()}`;
+    const titlePreview = (rawText || currentFile?.name || 'Conversa').slice(0, 36);
 
     const draftConv: Conversation = {
-      id: convIdToUse,
-      title:
-        conversations.find((c) => c.id === convIdToUse)?.title || titlePreview,
+      id: localConvId,
+      title: conversations.find((c) => c.id === localConvId)?.title || titlePreview,
       userId: currentUser.id,
       updatedAt: Date.now(),
       messages: nextMessages,
     };
 
-    const existingIndex = conversations.findIndex((c) => c.id === convIdToUse);
+    const existingIndex = conversations.findIndex((c) => c.id === localConvId);
     const updatedConvsBeforeReply =
       existingIndex >= 0
         ? conversations.map((c, i) => (i === existingIndex ? draftConv : c))
         : [draftConv, ...conversations];
 
-    setCurrentConvId(convIdToUse);
+    setCurrentConvId(localConvId);
     persistConversations(currentUser.id, updatedConvsBeforeReply);
     setMessages(nextMessages);
     setInput('');
@@ -524,54 +581,127 @@ export default function NemoAIPage() {
     }
 
     try {
-      const res = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: combinedMessage,
-          messages: nextMessages,
-          conversationId: convIdToUse,
-          userId: currentUser.id,
-          userEmail: currentUser.email,
-          model,
-          mode,
-          memoryEnabled: memoryActive,
-          memoryIndefinite: memoryActive,
-          memoryNotes: memoryActive ? memoryNotes : [],
-          file: currentFile
-            ? {
-                name: currentFile.name,
-                type: currentFile.type,
-                size: currentFile.size,
-                textContent: currentFile.textContent,
-                dataUrl: currentFile.dataUrl,
-              }
-            : undefined,
-        }),
-      });
+      const serverConvId = isUuid(currentConvId) ? currentConvId : null;
+      let replyText = '';
+      let generatedImageSrc: string | undefined;
+      let returnedConvId: string | undefined;
 
-      const data = await res.json();
+      if (wantsImageGen && !isImageFile) {
+        const promptText =
+          rawText
+            .replace(
+              /^\/?(imagem|gerar imagem|crie uma imagem|gera uma imagem)[:\s-]*/i,
+              ''
+            )
+            .trim() || rawText;
 
-      const replyText =
-        data?.reply ||
-        data?.response ||
-        data?.message ||
-        data?.content ||
-        data?.error ||
-        'Sem resposta.';
+        try {
+          const imgRes = await fetch('/api/image', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              prompt: promptText,
+              conversationId: serverConvId,
+              userId: currentUser.id,
+            }),
+          });
+          if (imgRes.ok) {
+            const imgData = await imgRes.json();
+            generatedImageSrc =
+              imgData?.imageUrl ||
+              imgData?.url ||
+              imgData?.dataUrl ||
+              (imgData?.base64
+                ? `data:image/png;base64,${imgData.base64}`
+                : undefined);
+            replyText =
+              imgData?.reply ||
+              imgData?.message ||
+              (generatedImageSrc
+                ? 'Imagem gerada:'
+                : 'Não foi possível gerar a imagem.');
+            if (isUuid(imgData?.conversationId)) {
+              returnedConvId = imgData.conversationId;
+            }
+          }
+        } catch {
+          // Cai para o /api/chat abaixo se /api/image não existir
+        }
+      }
+
+      if (!replyText && !generatedImageSrc) {
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message: combinedMessage,
+            messages: nextMessages,
+            conversationId: serverConvId,
+            userId: currentUser.id,
+            userEmail: currentUser.email,
+            model,
+            mode,
+            generateImage: wantsImageGen,
+            imageDataUrl: isImageFile ? currentFile?.dataUrl : undefined,
+            memoryEnabled: memoryActive,
+            memoryIndefinite: memoryActive,
+            memoryNotes: memoryActive ? memoryNotes : [],
+            file: currentFile
+              ? {
+                  name: currentFile.name,
+                  type: currentFile.type,
+                  size: currentFile.size,
+                  textContent: currentFile.textContent,
+                  dataUrl: currentFile.dataUrl,
+                }
+              : undefined,
+          }),
+        });
+
+        const data = await res.json();
+
+        generatedImageSrc =
+          data?.imageUrl ||
+          data?.image ||
+          data?.dataUrl ||
+          (data?.base64 ? `data:image/png;base64,${data.base64}` : undefined);
+
+        const rawReply =
+          data?.reply ||
+          data?.response ||
+          data?.message ||
+          data?.content ||
+          (generatedImageSrc ? 'Imagem gerada:' : data?.error) ||
+          'Sem resposta.';
+
+        const cleanReply = String(rawReply).includes(
+          'invalid input syntax for type uuid'
+        )
+          ? 'Resposta recebida, mas o ID da conversa no banco estava em formato inválido. Tente enviar novamente.'
+          : String(rawReply);
+
+        replyText = cleanReply;
+        if (isUuid(data?.conversationId)) {
+          returnedConvId = data.conversationId;
+        }
+      }
 
       const finalMessages: Message[] = [
         ...nextMessages,
-        { role: 'assistant', content: String(replyText) },
+        {
+          role: 'assistant',
+          content: replyText,
+          imageSrc: generatedImageSrc,
+        },
       ];
 
       setMessages(finalMessages);
 
-      const finalConvId = data?.conversationId || convIdToUse;
+      const finalConvId = returnedConvId || localConvId;
       setCurrentConvId(finalConvId);
 
       const finalConvs = updatedConvsBeforeReply.map((c) =>
-        c.id === convIdToUse || c.id === finalConvId
+        c.id === localConvId
           ? {
               ...c,
               id: finalConvId,
@@ -583,7 +713,10 @@ export default function NemoAIPage() {
       persistConversations(currentUser.id, finalConvs);
 
       if (memoryActive) {
-        appendMemoryNote(currentUser.id, `${rawText} -> ${String(replyText).slice(0, 180)}`);
+        appendMemoryNote(
+          currentUser.id,
+          `${rawText} -> ${replyText.slice(0, 180)}`
+        );
       }
     } catch {
       const fallbackMessages: Message[] = [
@@ -592,13 +725,14 @@ export default function NemoAIPage() {
       ];
       setMessages(fallbackMessages);
       const fallbackConvs = updatedConvsBeforeReply.map((c) =>
-        c.id === convIdToUse ? { ...c, messages: fallbackMessages } : c
+        c.id === localConvId ? { ...c, messages: fallbackMessages } : c
       );
       persistConversations(currentUser.id, fallbackConvs);
     } finally {
       setLoading(false);
     }
   }
+
   if (!authReady) {
     return (
       <main className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
@@ -815,9 +949,7 @@ export default function NemoAIPage() {
           </div>
         </div>
       </aside>
-
-      <div className="
-        flex-1 flex flex-col min-w-0 min-h-0">
+              <div className="flex-1 flex flex-col min-w-0 min-h-0">
         <header className="h-12 shrink-0 border-b border-zinc-800 bg-zinc-950 px-3 sm:px-4 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <button
@@ -869,7 +1001,7 @@ export default function NemoAIPage() {
                   Como posso ajudar hoje?
                 </h2>
                 <p className="text-xs text-zinc-400">
-                  Escolha um modo abaixo, anexe um arquivo ou digite sua mensagem.
+                  Escolha um modo abaixo, envie uma imagem/arquivo ou digite sua mensagem.
                 </p>
               </div>
             )}
@@ -882,13 +1014,20 @@ export default function NemoAIPage() {
                 }`}
               >
                 <div
-                  className={`max-w-[88%] sm:max-w-[75%] rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-wrap break-words ${
+                  className={`max-w-[88%] sm:max-w-[75%] rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-wrap break-words space-y-2 ${
                     msg.role === 'user'
                       ? 'bg-emerald-500 text-zinc-950 font-medium'
                       : 'bg-zinc-900 text-zinc-100 border border-zinc-800'
                   }`}
                 >
-                  {msg.content}
+                  {msg.imageSrc && (
+                    <img
+                      src={msg.imageSrc}
+                      alt={msg.attachmentName || 'Imagem'}
+                      className="max-h-64 w-auto rounded-xl object-contain"
+                    />
+                  )}
+                  {msg.content && <div>{msg.content}</div>}
                 </div>
               </div>
             ))}
@@ -952,14 +1091,15 @@ export default function NemoAIPage() {
             <input
               ref={fileInputRef}
               type="file"
+              accept="image/*,.txt,.md,.json,.csv,.js,.jsx,.ts,.tsx,.py,.html,.css,.sql,.xml,.yaml,.yml,.log,.pdf"
               onChange={handleFileChange}
               className="hidden"
             />
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              title="Enviar arquivo"
-              aria-label="Enviar arquivo"
+              title="Enviar imagem ou arquivo"
+              aria-label="Enviar imagem ou arquivo"
               className="shrink-0 rounded-xl border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 p-2.5 transition"
             >
               <Paperclip className="w-4 h-4" />
@@ -968,7 +1108,11 @@ export default function NemoAIPage() {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Digite sua mensagem para o NemoAI..."
+              placeholder={
+                mode === 'Imagem'
+                  ? 'Descreva a imagem que deseja gerar...'
+                  : 'Digite sua mensagem para o NemoAI...'
+              }
               className="flex-1 min-w-0 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-emerald-400"
             />
             <button
