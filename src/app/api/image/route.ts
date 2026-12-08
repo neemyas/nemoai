@@ -11,15 +11,13 @@ function decode(s: string): string {
   ).toString('utf8');
 }
 
-export async function GET(req: NextRequest) {
+function buildPollinationsUrl(req: NextRequest): URL | null {
   const p = req.nextUrl.searchParams.get('p');
+  if (!p) return null;
+
   const seed = req.nextUrl.searchParams.get('seed') ?? '1';
   const w = req.nextUrl.searchParams.get('w') ?? '1024';
   const h = req.nextUrl.searchParams.get('h') ?? '1024';
-  const dl = req.nextUrl.searchParams.get('dl') === '1';
-
-  if (!p) return NextResponse.json({ error: 'p ausente' }, { status: 400 });
-
   const prompt = decode(p);
   const token = process.env.POLLINATIONS_TOKEN?.trim();
 
@@ -32,15 +30,32 @@ export async function GET(req: NextRequest) {
   target.searchParams.set('safe', 'false');
   target.searchParams.set('enhance', 'false');
   if (token) target.searchParams.set('token', token);
+  return target;
+}
 
-  for (let attempt = 0; attempt < 3; attempt++) {
+export async function GET(req: NextRequest) {
+  const target = buildPollinationsUrl(req);
+  if (!target) {
+    return NextResponse.json({ error: 'p ausente' }, { status: 400 });
+  }
+
+  const dl = req.nextUrl.searchParams.get('dl') === '1';
+  const seed = req.nextUrl.searchParams.get('seed') ?? '1';
+
+  if (!dl) {
+    return NextResponse.redirect(target.toString(), { status: 307 });
+  }
+
+  const token = process.env.POLLINATIONS_TOKEN?.trim();
+
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const resp = await fetch(target, {
         headers: {
           Accept: 'image/*',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(25_000),
         cache: 'no-store',
       });
 
@@ -51,25 +66,16 @@ export async function GET(req: NextRequest) {
           headers: {
             'Content-Type': resp.headers.get('content-type') || 'image/jpeg',
             'Content-Length': String(buf.byteLength),
-            'Content-Disposition': `${
-              dl ? 'attachment' : 'inline'
-            }; filename="nemoai-${seed}.jpg"`,
-            'Cache-Control': 'public, max-age=31536000, immutable',
+            'Content-Disposition': `attachment; filename="nemoai-${seed}.jpg"`,
+            'Cache-Control': 'no-store',
           },
         });
       }
-
-      console.warn('[image] pollinations', resp.status, attempt);
-      if (resp.status !== 429 && resp.status < 500) break;
     } catch (e) {
-      console.warn('[image] erro', e, attempt);
+      console.warn('[image] erro download', e, attempt);
     }
-
-    await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+    await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
   }
 
-  return NextResponse.json(
-    { error: 'Falha ao gerar imagem.' },
-    { status: 502 }
-  );
+  return NextResponse.redirect(target.toString(), { status: 307 });
 }
