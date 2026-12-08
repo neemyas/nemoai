@@ -1,10 +1,92 @@
-// 1. GERAÇÃO DE IMAGEM (quando modo === 'Imagem', generateImage === true ou pedido de imagem)
+import { NextRequest, NextResponse } from 'next/server';
+import Groq from 'groq-sdk';
+import { createClient } from '@supabase/supabase-js';
+
+const groq = new Groq({
+  apiKey: process.env.GROQ_API_KEY || '',
+});
+
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+const supabaseKey =
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+  '';
+
+const supabase = createClient(supabaseUrl, supabaseKey);
+
+const SYSTEM_PROMPT_BASE = `Você é o NemoAI, um assistente inteligente, direto, claro e útil em português do Brasil. Ajude o usuário com programação, estudos, rotinas, textos e ideias com respostas objetivas e bem estruturadas.`;
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const {
+      message = '',
+      conversationId,
+      userId,
+      model,
+      mode,
+      generateImage,
+      image,
+      imageUrl: incomingImageUrl,
+    } = body;
+
+    const cleanMessage = String(message || '').trim();
+    const incomingImage = image || incomingImageUrl || null;
+
+    if (!cleanMessage && !incomingImage) {
+      return NextResponse.json(
+        { error: 'Mensagem vazia.' },
+        { status: 400 }
+      );
+    }
+
+    // Garante ou cria a conversa no Supabase
+    let currentConvId = conversationId || null;
+    if (!currentConvId && userId) {
+      const { data: newConv } = await supabase
+        .from('conversations')
+        .insert({
+          user_id: userId,
+          title: cleanMessage.slice(0, 60) || 'Nova conversa',
+        })
+        .select('id')
+        .single();
+
+      if (newConv?.id) {
+        currentConvId = newConv.id;
+      }
+    }
+
+    // Salva a mensagem do usuário
+    if (currentConvId) {
+      await supabase.from('messages').insert({
+        conversation_id: currentConvId,
+        role: 'user',
+        content: cleanMessage,
+      });
+    }
+
+    // Lista modelos disponíveis na conta Groq
+    let availableIds: string[] = [];
+    try {
+      const modelsList = await groq.models.list();
+      availableIds = (modelsList.data || []).map((m) => m.id);
+    } catch {
+      availableIds = [
+        'qwen/qwen3.8-27b',
+        'llama-3.3-70b-versatile',
+        'meta-llama/llama-4-scout-17b-16e-instruct',
+      ];
+    }
+
+    // 1. GERAÇÃO DE IMAGEM (quando modo === 'Imagem', generateImage === true ou pedido de imagem)
     const isImageRequestText =
       /^(?:\/)?(?:imagem|gerar\s+imagem|gera\s+uma?\s+imagem|crie?\s+(?:uma?\s+|a\s+)?imagem|criar\s+(?:uma?\s+|a\s+)?imagem|fa[cç]a?\s+(?:uma?\s+|a\s+)?imagem|desenh[ae]\s+(?:uma?\s+|a\s+)?imagem|gerar\s+(?:uma?\s+|a\s+)?foto|crie?\s+(?:uma?\s+|a\s+)?foto)\b/i.test(
         cleanMessage
       );
 
-    const wantsImage = Boolean(generateImage) || mode === 'Imagem' || isImageRequestText;
+    const wantsImage =
+      Boolean(generateImage) || mode === 'Imagem' || isImageRequestText;
 
     if (wantsImage && !incomingImage) {
       const rawPrompt =
@@ -82,14 +164,25 @@
               providerUsed = 'huggingface-flux';
             } else {
               const imgJson = await imgResp.json();
-              const firstItem = Array.isArray(imgJson?.data) ? imgJson.data[0] : imgJson;
+              const firstItem = Array.isArray(imgJson?.data)
+                ? imgJson.data[0]
+                : imgJson;
               if (typeof firstItem?.url === 'string' && firstItem.url) {
                 imageUrl = firstItem.url;
-              } else if (typeof firstItem?.b64_json === 'string' && firstItem.b64_json) {
+              } else if (
+                typeof firstItem?.b64_json === 'string' &&
+                firstItem.b64_json
+              ) {
                 imageUrl = `data:image/png;base64,${firstItem.b64_json}`;
-              } else if (typeof imgJson?.imageUrl === 'string' && imgJson.imageUrl) {
+              } else if (
+                typeof imgJson?.imageUrl === 'string' &&
+                imgJson.imageUrl
+              ) {
                 imageUrl = imgJson.imageUrl;
-              } else if (typeof imgJson?.dataUrl === 'string' && imgJson.dataUrl) {
+              } else if (
+                typeof imgJson?.dataUrl === 'string' &&
+                imgJson.dataUrl
+              ) {
                 imageUrl = imgJson.dataUrl;
               }
               if (imageUrl) providerUsed = 'custom-image-api';
@@ -109,12 +202,14 @@
 
       const reply = `Imagem gerada: ${rawPrompt}`;
 
-      await supabase.from('messages').insert({
-        conversation_id: currentConvId,
-        role: 'assistant',
-        content: `${reply}\n${imageUrl}`,
-        model: providerUsed,
-      });
+      if (currentConvId) {
+        await supabase.from('messages').insert({
+          conversation_id: currentConvId,
+          role: 'assistant',
+          content: `${reply}\n${imageUrl}`,
+          model: providerUsed,
+        });
+      }
 
       return NextResponse.json({
         reply,
@@ -123,3 +218,94 @@
         modelUsed: providerUsed,
       });
     }
+
+    // 2. CHAT DE TEXTO E VISÃO (GROQ)
+    let historyMessages: { role: 'user' | 'assistant'; content: string }[] = [];
+    if (currentConvId) {
+      const { data: pastMsgs } = await supabase
+        .from('messages')
+        .select('role, content')
+        .eq('conversation_id', currentConvId)
+        .order('created_at', { ascending: true })
+        .limit(20);
+
+      if (Array.isArray(pastMsgs)) {
+        historyMessages = pastMsgs
+          .filter((m) => m.role === 'user' || m.role === 'assistant')
+          .map((m) => ({
+            role: m.role as 'user' | 'assistant',
+            content: String(m.content || ''),
+          }));
+      }
+    }
+
+    const visionModel =
+      availableIds.find((id) => id.includes('llama-4-scout')) ||
+      availableIds.find((id) => id.includes('vision')) ||
+      'meta-llama/llama-4-scout-17b-16e-instruct';
+
+    const selectedChatModel = incomingImage
+      ? visionModel
+      : model && availableIds.includes(model)
+      ? model
+      : availableIds.find((id) => id.includes('qwen')) ||
+        availableIds.find((id) => id.includes('llama-3.3-70b')) ||
+        availableIds[0] ||
+        'llama-3.3-70b-versatile';
+
+    const apiMessages: any[] = [
+      { role: 'system', content: SYSTEM_PROMPT_BASE },
+      ...historyMessages.slice(-12),
+    ];
+
+    if (incomingImage) {
+      apiMessages.push({
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: cleanMessage || 'Analise esta imagem em detalhes.',
+          },
+          {
+            type: 'image_url',
+            image_url: { url: incomingImage },
+          },
+        ],
+      });
+    } else if (apiMessages.length === 1) {
+      apiMessages.push({ role: 'user', content: cleanMessage });
+    }
+
+    const completion = await groq.chat.completions.create({
+      model: selectedChatModel,
+      messages: apiMessages,
+      temperature: 0.7,
+      max_tokens: 2048,
+    });
+
+    const reply =
+      completion.choices[0]?.message?.content?.trim() ||
+      'Não consegui gerar uma resposta agora.';
+
+    if (currentConvId) {
+      await supabase.from('messages').insert({
+        conversation_id: currentConvId,
+        role: 'assistant',
+        content: reply,
+        model: selectedChatModel,
+      });
+    }
+
+    return NextResponse.json({
+      reply,
+      conversationId: currentConvId,
+      modelUsed: selectedChatModel,
+    });
+  } catch (err: any) {
+    console.error('Erro na rota /api/chat:', err);
+    return NextResponse.json(
+      { error: err?.message || 'Erro interno no servidor.' },
+      { status: 500 }
+    );
+  }
+}
