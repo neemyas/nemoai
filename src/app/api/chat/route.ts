@@ -257,4 +257,78 @@ export async function POST(req: NextRequest) {
         historyMessages = pastMsgs
           .filter((m) => m.role === 'user' || m.role === 'assistant')
           .map((m) => ({
-            role: m.role as
+            role: m.role as 'user' | 'assistant',
+            content: String(m.content || ''),
+          }));
+      }
+    }
+
+    const visionModel =
+      availableIds.find((id) => id.includes('llama-4-scout')) ||
+      availableIds.find((id) => id.includes('vision')) ||
+      'meta-llama/llama-4-scout-17b-16e-instruct';
+
+    const selectedChatModel = incomingImage
+      ? visionModel
+      : model && availableIds.includes(model)
+        ? model
+        : availableIds.find((id) => id.includes('qwen')) ||
+          availableIds.find((id) => id.includes('llama-3.3-70b')) ||
+          availableIds[0] ||
+          'llama-3.3-70b-versatile';
+
+    const apiMessages: ChatMessageItem[] = [
+      { role: 'system', content: SYSTEM_PROMPT_BASE },
+      ...historyMessages.slice(-12),
+    ];
+
+    if (incomingImage) {
+      apiMessages.push({
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: cleanMessage || 'Analise esta imagem em detalhes.',
+          },
+          {
+            type: 'image_url',
+            image_url: { url: incomingImage },
+          },
+        ],
+      });
+    } else if (apiMessages.length === 1) {
+      apiMessages.push({ role: 'user', content: cleanMessage });
+    }
+
+    const completion = await groq.chat.completions.create({
+      model: selectedChatModel,
+      messages: apiMessages as never,
+      temperature: 0.7,
+      max_tokens: 2048,
+    });
+
+    const reply =
+      completion.choices[0]?.message?.content?.trim() ||
+      'Não consegui gerar uma resposta agora.';
+
+    if (currentConvId) {
+      await supabase.from('messages').insert({
+        conversation_id: currentConvId,
+        role: 'assistant',
+        content: reply,
+        model: selectedChatModel,
+      });
+    }
+
+    return NextResponse.json({
+      reply,
+      conversationId: currentConvId,
+      modelUsed: selectedChatModel,
+    });
+  } catch (err: unknown) {
+    const errorMessage =
+      err instanceof Error ? err.message : 'Erro interno no servidor.';
+    console.error('Erro na rota /api/chat:', err);
+    return NextResponse.json({ error: errorMessage }, { status: 500 });
+  }
+}
