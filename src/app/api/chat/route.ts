@@ -13,6 +13,13 @@ interface ChatMessageItem {
       }>;
 }
 
+interface ImageRouteConfig {
+  name: string;
+  url: string;
+  apiKey?: string;
+  format: 'fal' | 'hf' | 'openai';
+}
+
 const groq = new Groq({
   apiKey: process.env.GROQ_API_KEY || '',
 });
@@ -27,6 +34,113 @@ const supabase = createClient(supabaseUrl, supabaseKey);
 
 const SYSTEM_PROMPT_BASE =
   'Você é o NemoAI, um assistente inteligente, direto, claro e útil em português do Brasil. Ajude o usuário com programação, estudos, rotinas, textos e ideias com respostas objetivas e bem estruturadas.';
+
+function extractImageUrlFromJson(payload: unknown): string {
+  if (!payload || typeof payload !== 'object') return '';
+  const data = payload as Record<string, unknown>;
+
+  if (Array.isArray(data.images) && data.images.length > 0) {
+    const first = data.images[0] as Record<string, unknown>;
+    if (typeof first?.url === 'string' && first.url) return first.url;
+  }
+
+  if (Array.isArray(data.data) && data.data.length > 0) {
+    const first = data.data[0] as Record<string, unknown>;
+    if (typeof first?.url === 'string' && first.url) return first.url;
+    if (typeof first?.b64_json === 'string' && first.b64_json) {
+      return `data:image/png;base64,${first.b64_json}`;
+    }
+  }
+
+  if (typeof data.url === 'string' && data.url) return data.url;
+  if (typeof data.imageUrl === 'string' && data.imageUrl) return data.imageUrl;
+  if (typeof data.dataUrl === 'string' && data.dataUrl) return data.dataUrl;
+  if (typeof data.b64_json === 'string' && data.b64_json) {
+    return `data:image/png;base64,${data.b64_json}`;
+  }
+
+  return '';
+}
+
+async function tryImageRoute(
+  route: ImageRouteConfig,
+  englishPrompt: string
+): Promise<{ imageUrl?: string; error?: string }> {
+  const cleanUrl = route.url.trim();
+  if (!cleanUrl) {
+    return { error: `${route.name}: URL não configurada` };
+  }
+
+  try {
+    new URL(cleanUrl);
+  } catch {
+    return { error: `${route.name}: URL inválida (${cleanUrl})` };
+  }
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+
+  if (route.apiKey?.trim()) {
+    headers.Authorization = `Bearer ${route.apiKey.trim()}`;
+  }
+
+  const requestBody =
+    route.format === 'fal'
+      ? {
+          prompt: englishPrompt,
+          image_size: 'square_hd',
+        }
+      : route.format === 'openai'
+        ? {
+            prompt: englishPrompt,
+            width: 1024,
+            height: 1024,
+            n: 1,
+          }
+        : {
+            inputs: englishPrompt,
+            parameters: {
+              width: 1024,
+              height: 1024,
+            },
+          };
+
+  try {
+    const resp = await fetch(cleanUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(requestBody),
+    });
+
+    if (!resp.ok) {
+      const errText = await resp.text();
+      return {
+        error: `${route.name} -> HTTP ${resp.status}: ${errText.slice(0, 120)}`,
+      };
+    }
+
+    const contentType = resp.headers.get('content-type') || '';
+    if (contentType.startsWith('image/')) {
+      const arrayBuffer = await resp.arrayBuffer();
+      const base64 = Buffer.from(arrayBuffer).toString('base64');
+      return { imageUrl: `data:${contentType};base64,${base64}` };
+    }
+
+    const jsonData = await resp.json();
+    const extracted = extractImageUrlFromJson(jsonData);
+    if (extracted) {
+      return { imageUrl: extracted };
+    }
+
+    return {
+      error: `${route.name} -> JSON sem URL de imagem válida`,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Falha de rede';
+    return { error: `${route.name} -> ${msg}` };
+  }
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -90,7 +204,7 @@ export async function POST(req: NextRequest) {
       ];
     }
 
-    // 1. GERAÇÃO DE IMAGEM DEFINITIVA (FLUX.1-schnell via Hugging Face Router)
+    // 1. GERAÇÃO DE IMAGEM COM 5 ROTAS EM CASCATA
     const isImageRequestText =
       /^(?:\/)?(?:imagem|ger[aeo]\s+(?:uma?\s+|a\s+|o\s+)?imagem|gerar\s+(?:uma?\s+|a\s+|o\s+)?imagem|crie?\s+(?:uma?\s+|a\s+|o\s+)?imagem|criar\s+(?:uma?\s+|a\s+|o\s+)?imagem|fa[cç]a?\s+(?:uma?\s+|a\s+|o\s+)?imagem|desenh[ae]\s+(?:uma?\s+|a\s+|o\s+)?imagem|ger[aeo]\s+(?:uma?\s+|a\s+|o\s+)?foto|gerar\s+(?:uma?\s+|a\s+|o\s+)?foto|crie?\s+(?:uma?\s+|a\s+|o\s+)?foto)\b/i.test(
         cleanMessage
@@ -136,87 +250,64 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      const customApiKey = process.env.IMAGE_GEN_API_KEY?.trim();
-
-      if (!customApiKey) {
-        return NextResponse.json(
-          {
-            error:
-              'IMAGE_GEN_API_KEY não encontrada nas variáveis de ambiente da Vercel.',
-            conversationId: currentConvId,
-          },
-          { status: 500 }
-        );
-      }
-
-      const fluxEndpoint =
-        'https://router.huggingface.co/fal-ai/fal-ai/flux/schnell';
+      const routes: ImageRouteConfig[] = [
+        {
+          name: 'Rota 1 (HF Router FLUX)',
+          url:
+            process.env.IMAGE_GEN_API_URL ||
+            'https://router.huggingface.co/fal-ai/fal-ai/flux/schnell',
+          apiKey: process.env.IMAGE_GEN_API_KEY,
+          format: 'fal',
+        },
+        {
+          name: 'Rota 2 (Fallback 1)',
+          url: process.env.IMAGE_GEN_FALLBACK_1_URL || '',
+          apiKey: process.env.IMAGE_GEN_FALLBACK_1_KEY,
+          format: 'openai',
+        },
+        {
+          name: 'Rota 3 (Fallback 2)',
+          url: process.env.IMAGE_GEN_FALLBACK_2_URL || '',
+          apiKey: process.env.IMAGE_GEN_FALLBACK_2_KEY,
+          format: 'hf',
+        },
+        {
+          name: 'Rota 4 (Fallback 3)',
+          url: process.env.IMAGE_GEN_FALLBACK_3_URL || '',
+          apiKey: process.env.IMAGE_GEN_FALLBACK_3_KEY,
+          format: 'openai',
+        },
+        {
+          name: 'Rota 5 (Fallback 4)',
+          url: process.env.IMAGE_GEN_FALLBACK_4_URL || '',
+          apiKey: process.env.IMAGE_GEN_FALLBACK_4_KEY,
+          format: 'hf',
+        },
+      ];
 
       let imageUrl = '';
-      let failDetail = '';
+      let providerUsed = '';
+      const errorsLog: string[] = [];
 
-      try {
-        const imgResp = await fetch(fluxEndpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${customApiKey}`,
-          },
-          body: JSON.stringify({
-            prompt: englishPrompt,
-            image_size: 'square_hd',
-          }),
-        });
-
-        if (imgResp.ok) {
-          const contentType = imgResp.headers.get('content-type') || '';
-
-          if (contentType.startsWith('image/')) {
-            const arrayBuffer = await imgResp.arrayBuffer();
-            const base64 = Buffer.from(arrayBuffer).toString('base64');
-            imageUrl = `data:${contentType};base64,${base64}`;
-          } else {
-            const imgJson = await imgResp.json();
-            const falImage = Array.isArray(imgJson?.images)
-              ? imgJson.images[0]
-              : null;
-            const firstData = Array.isArray(imgJson?.data)
-              ? imgJson.data[0]
-              : imgJson;
-
-            if (typeof falImage?.url === 'string' && falImage.url) {
-              imageUrl = falImage.url;
-            } else if (typeof firstData?.url === 'string' && firstData.url) {
-              imageUrl = firstData.url;
-            } else if (
-              typeof firstData?.b64_json === 'string' &&
-              firstData.b64_json
-            ) {
-              imageUrl = `data:image/png;base64,${firstData.b64_json}`;
-            } else if (
-              typeof imgJson?.imageUrl === 'string' &&
-              imgJson.imageUrl
-            ) {
-              imageUrl = imgJson.imageUrl;
-            } else {
-              failDetail = `Resposta inesperada: ${JSON.stringify(imgJson).slice(0, 200)}`;
-            }
-          }
-        } else {
-          const errText = await imgResp.text();
-          failDetail = `HTTP ${imgResp.status}: ${errText.slice(0, 200)}`;
+      for (const route of routes) {
+        if (!route.url.trim()) continue;
+        const result = await tryImageRoute(route, englishPrompt);
+        if (result.imageUrl) {
+          imageUrl = result.imageUrl;
+          providerUsed = route.name;
+          break;
         }
-      } catch (fetchErr: unknown) {
-        failDetail =
-          fetchErr instanceof Error ? fetchErr.message : 'Erro de rede no fetch.';
+        if (result.error) {
+          errorsLog.push(result.error);
+        }
       }
 
       if (!imageUrl) {
         return NextResponse.json(
           {
-            error: `Erro ao gerar imagem no Hugging Face (${failDetail || 'sem resposta'}).`,
+            error: `Nenhuma das rotas de imagem respondeu com sucesso. Detalhes: ${errorsLog.join(' | ') || 'nenhuma rota configurada'}`,
             conversationId: currentConvId,
-            modelUsed: 'huggingface-flux-error',
+            modelUsed: 'image-routes-failed',
           },
           { status: 502 }
         );
@@ -229,7 +320,7 @@ export async function POST(req: NextRequest) {
           conversation_id: currentConvId,
           role: 'assistant',
           content: `${reply}\n${imageUrl}`,
-          model: 'huggingface-flux-schnell',
+          model: providerUsed,
         });
       }
 
@@ -237,7 +328,7 @@ export async function POST(req: NextRequest) {
         reply,
         imageUrl,
         conversationId: currentConvId,
-        modelUsed: 'huggingface-flux-schnell',
+        modelUsed: providerUsed,
       });
     }
 
