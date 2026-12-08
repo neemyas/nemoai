@@ -13,13 +13,6 @@ interface ChatMessageItem {
       }>;
 }
 
-interface ImageRouteConfig {
-  name: string;
-  url: string;
-  apiKey?: string;
-  format: 'fal' | 'hf' | 'openai';
-}
-
 const groq = new Groq({
   apiKey: process.env.GROQ_API_KEY || '',
 });
@@ -34,113 +27,6 @@ const supabase = createClient(supabaseUrl, supabaseKey);
 
 const SYSTEM_PROMPT_BASE =
   'Você é o NemoAI, um assistente inteligente, direto, claro e útil em português do Brasil. Ajude o usuário com programação, estudos, rotinas, textos e ideias com respostas objetivas e bem estruturadas.';
-
-function extractImageUrlFromJson(payload: unknown): string {
-  if (!payload || typeof payload !== 'object') return '';
-  const data = payload as Record<string, unknown>;
-
-  if (Array.isArray(data.images) && data.images.length > 0) {
-    const first = data.images[0] as Record<string, unknown>;
-    if (typeof first?.url === 'string' && first.url) return first.url;
-  }
-
-  if (Array.isArray(data.data) && data.data.length > 0) {
-    const first = data.data[0] as Record<string, unknown>;
-    if (typeof first?.url === 'string' && first.url) return first.url;
-    if (typeof first?.b64_json === 'string' && first.b64_json) {
-      return `data:image/png;base64,${first.b64_json}`;
-    }
-  }
-
-  if (typeof data.url === 'string' && data.url) return data.url;
-  if (typeof data.imageUrl === 'string' && data.imageUrl) return data.imageUrl;
-  if (typeof data.dataUrl === 'string' && data.dataUrl) return data.dataUrl;
-  if (typeof data.b64_json === 'string' && data.b64_json) {
-    return `data:image/png;base64,${data.b64_json}`;
-  }
-
-  return '';
-}
-
-async function tryImageRoute(
-  route: ImageRouteConfig,
-  englishPrompt: string
-): Promise<{ imageUrl?: string; error?: string }> {
-  const cleanUrl = route.url.trim();
-  if (!cleanUrl) {
-    return { error: `${route.name}: URL não configurada` };
-  }
-
-  try {
-    new URL(cleanUrl);
-  } catch {
-    return { error: `${route.name}: URL inválida (${cleanUrl})` };
-  }
-
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-
-  if (route.apiKey?.trim()) {
-    headers.Authorization = `Bearer ${route.apiKey.trim()}`;
-  }
-
-  const requestBody =
-    route.format === 'fal'
-      ? {
-          prompt: englishPrompt,
-          image_size: 'square_hd',
-        }
-      : route.format === 'openai'
-        ? {
-            prompt: englishPrompt,
-            width: 1024,
-            height: 1024,
-            n: 1,
-          }
-        : {
-            inputs: englishPrompt,
-            parameters: {
-              width: 1024,
-              height: 1024,
-            },
-          };
-
-  try {
-    const resp = await fetch(cleanUrl, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(requestBody),
-    });
-
-    if (!resp.ok) {
-      const errText = await resp.text();
-      return {
-        error: `${route.name} -> HTTP ${resp.status}: ${errText.slice(0, 120)}`,
-      };
-    }
-
-    const contentType = resp.headers.get('content-type') || '';
-    if (contentType.startsWith('image/')) {
-      const arrayBuffer = await resp.arrayBuffer();
-      const base64 = Buffer.from(arrayBuffer).toString('base64');
-      return { imageUrl: `data:${contentType};base64,${base64}` };
-    }
-
-    const jsonData = await resp.json();
-    const extracted = extractImageUrlFromJson(jsonData);
-    if (extracted) {
-      return { imageUrl: extracted };
-    }
-
-    return {
-      error: `${route.name} -> JSON sem URL de imagem válida`,
-    };
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : 'Falha de rede';
-    return { error: `${route.name} -> ${msg}` };
-  }
-}
 
 export async function POST(req: NextRequest) {
   try {
@@ -204,7 +90,7 @@ export async function POST(req: NextRequest) {
       ];
     }
 
-    // 1. GERAÇÃO DE IMAGEM COM 5 ROTAS EM CASCATA
+    // 1. ROTA ÚNICA DE IMAGEM (SEM CHAVE / SEM CRÉDITOS)
     const isImageRequestText =
       /^(?:\/)?(?:imagem|ger[aeo]\s+(?:uma?\s+|a\s+|o\s+)?imagem|gerar\s+(?:uma?\s+|a\s+|o\s+)?imagem|crie?\s+(?:uma?\s+|a\s+|o\s+)?imagem|criar\s+(?:uma?\s+|a\s+|o\s+)?imagem|fa[cç]a?\s+(?:uma?\s+|a\s+|o\s+)?imagem|desenh[ae]\s+(?:uma?\s+|a\s+|o\s+)?imagem|ger[aeo]\s+(?:uma?\s+|a\s+|o\s+)?foto|gerar\s+(?:uma?\s+|a\s+|o\s+)?foto|crie?\s+(?:uma?\s+|a\s+|o\s+)?foto)\b/i.test(
         cleanMessage
@@ -250,68 +136,10 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      const routes: ImageRouteConfig[] = [
-        {
-          name: 'Rota 1 (HF Router FLUX)',
-          url:
-            process.env.IMAGE_GEN_API_URL ||
-            'https://router.huggingface.co/fal-ai/fal-ai/flux/schnell',
-          apiKey: process.env.IMAGE_GEN_API_KEY,
-          format: 'fal',
-        },
-        {
-          name: 'Rota 2 (Fallback 1)',
-          url: process.env.IMAGE_GEN_FALLBACK_1_URL || '',
-          apiKey: process.env.IMAGE_GEN_FALLBACK_1_KEY,
-          format: 'openai',
-        },
-        {
-          name: 'Rota 3 (Fallback 2)',
-          url: process.env.IMAGE_GEN_FALLBACK_2_URL || '',
-          apiKey: process.env.IMAGE_GEN_FALLBACK_2_KEY,
-          format: 'hf',
-        },
-        {
-          name: 'Rota 4 (Fallback 3)',
-          url: process.env.IMAGE_GEN_FALLBACK_3_URL || '',
-          apiKey: process.env.IMAGE_GEN_FALLBACK_3_KEY,
-          format: 'openai',
-        },
-        {
-          name: 'Rota 5 (Fallback 4)',
-          url: process.env.IMAGE_GEN_FALLBACK_4_URL || '',
-          apiKey: process.env.IMAGE_GEN_FALLBACK_4_KEY,
-          format: 'hf',
-        },
-      ];
-
-      let imageUrl = '';
-      let providerUsed = '';
-      const errorsLog: string[] = [];
-
-      for (const route of routes) {
-        if (!route.url.trim()) continue;
-        const result = await tryImageRoute(route, englishPrompt);
-        if (result.imageUrl) {
-          imageUrl = result.imageUrl;
-          providerUsed = route.name;
-          break;
-        }
-        if (result.error) {
-          errorsLog.push(result.error);
-        }
-      }
-
-      if (!imageUrl) {
-        return NextResponse.json(
-          {
-            error: `Nenhuma das rotas de imagem respondeu com sucesso. Detalhes: ${errorsLog.join(' | ') || 'nenhuma rota configurada'}`,
-            conversationId: currentConvId,
-            modelUsed: 'image-routes-failed',
-          },
-          { status: 502 }
-        );
-      }
+      const seed = Math.floor(Math.random() * 1000000);
+      const imageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+        englishPrompt
+      )}?width=1024&height=1024&seed=${seed}&nologo=true`;
 
       const reply = `Imagem gerada: ${rawPrompt}`;
 
@@ -320,7 +148,7 @@ export async function POST(req: NextRequest) {
           conversation_id: currentConvId,
           role: 'assistant',
           content: `${reply}\n${imageUrl}`,
-          model: providerUsed,
+          model: 'pollinations-single',
         });
       }
 
@@ -328,7 +156,7 @@ export async function POST(req: NextRequest) {
         reply,
         imageUrl,
         conversationId: currentConvId,
-        modelUsed: providerUsed,
+        modelUsed: 'pollinations-single',
       });
     }
 
