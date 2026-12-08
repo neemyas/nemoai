@@ -12,9 +12,14 @@ import {
   Terminal,
   Calendar,
   BookOpen,
-  Sparkles,
+  Bot,
   Lock,
+  Trash2,
 } from 'lucide-react';
+
+// Altere este PIN para o código secreto que você quiser usar
+const PIN_SECRETO = '1234';
+const STORAGE_UNLOCK_KEY = 'nemoai_unlocked_v1';
 
 type Message = {
   id?: string;
@@ -40,13 +45,14 @@ const QUICK_MODES = [
 ];
 
 export default function NemoAIPage() {
-  const [unlocked, setUnlocked] = useState<boolean | null>(null);
+  const [unlocked, setUnlocked] = useState(false);
   const [pin, setPin] = useState('');
   const [pinError, setPinError] = useState('');
   const [pinLoading, setPinLoading] = useState(false);
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [currentConvId, setCurrentConvId] = useState<string | null>(null);
+  const [deletingConvId, setDeletingConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -57,7 +63,14 @@ export default function NemoAIPage() {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    checkPinAccess();
+    try {
+      const saved = window.sessionStorage.getItem(STORAGE_UNLOCK_KEY);
+      if (saved === '1') {
+        setUnlocked(true);
+      }
+    } catch {
+      setUnlocked(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -70,66 +83,42 @@ export default function NemoAIPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading]);
 
-  async function checkPinAccess() {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
-
-    try {
-      const res = await fetch('/api/auth', {
-        method: 'GET',
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-
-      if (res.status === 401) {
-        setUnlocked(false);
-        return;
-      }
-
-      setUnlocked(res.ok);
-    } catch {
-      setUnlocked(false);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  async function handleUnlock(e: React.FormEvent) {
+  function handleUnlock(e: React.FormEvent) {
     e.preventDefault();
     setPinError('');
     setPinLoading(true);
 
-    try {
-      const res = await fetch('/api/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin }),
-      });
-      const data = await res.json();
-
-      if (!res.ok || !data.ok) {
-        setPinError(data.error || 'PIN incorreto.');
-        setPinLoading(false);
-        return;
-      }
-
-      setPin('');
-      setUnlocked(true);
-      window.location.reload();
-    } catch {
-      setPinError('Erro ao verificar o PIN.');
-    } finally {
+    const typed = pin.trim();
+    if (!typed || typed !== PIN_SECRETO) {
+      setPinError('PIN incorreto.');
       setPinLoading(false);
+      return;
     }
+
+    try {
+      window.sessionStorage.setItem(STORAGE_UNLOCK_KEY, '1');
+    } catch {
+      // Ignora bloqueio de storage
+    }
+
+    setPin('');
+    setUnlocked(true);
+    setPinLoading(false);
+  }
+
+  function handleLockNow() {
+    try {
+      window.sessionStorage.removeItem(STORAGE_UNLOCK_KEY);
+    } catch {
+      // Ignora bloqueio de storage
+    }
+    setUnlocked(false);
+    setSidebarOpen(false);
   }
 
   async function loadConversations() {
     try {
       const res = await fetch('/api/conversations', { cache: 'no-store' });
-      if (res.status === 401) {
-        setUnlocked(false);
-        return;
-      }
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data)) {
@@ -138,7 +127,7 @@ export default function NemoAIPage() {
         setConversations(data.conversations);
       }
     } catch {
-      // Ignora se a rota ainda não existir no projeto
+      // Mantém lista atual se rota não responder
     }
   }
 
@@ -155,9 +144,30 @@ export default function NemoAIPage() {
         }
       }
     } catch {
-      // Mantém estado atual em caso de falha
+      // Mantém mensagens atuais em caso de falha
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleDeleteConversation(e: React.MouseEvent, convId: string) {
+    e.stopPropagation();
+    if (deletingConvId) return;
+    setDeletingConvId(convId);
+
+    try {
+      await fetch(`/api/conversations/${convId}`, {
+        method: 'DELETE',
+      });
+    } catch {
+      // Remove localmente mesmo se o endpoint não retornar corpo
+    } finally {
+      setConversations((prev) => prev.filter((item) => item.id !== convId));
+      if (currentConvId === convId) {
+        setCurrentConvId(null);
+        setMessages([]);
+      }
+      setDeletingConvId(null);
     }
   }
 
@@ -190,11 +200,6 @@ export default function NemoAIPage() {
         }),
       });
 
-      if (res.status === 401) {
-        setUnlocked(false);
-        return;
-      }
-
       const data = await res.json();
 
       if (data?.conversationId && !currentConvId) {
@@ -221,14 +226,6 @@ export default function NemoAIPage() {
     }
   }
 
-  if (unlocked === null) {
-    return (
-      <main className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
-        <p className="text-sm text-zinc-400">Verificando acesso ao NemoAI...</p>
-      </main>
-    );
-  }
-
   if (!unlocked) {
     return (
       <main className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
@@ -238,10 +235,11 @@ export default function NemoAIPage() {
         >
           <div className="flex items-center gap-2 text-zinc-100">
             <Lock className="w-5 h-5 text-emerald-400" />
-            <h1 className="text-lg font-semibold">NemoAI — Acesso Restrito</h1>
+            <Bot className="w-5 h-5 text-emerald-400" />
+            <h1 className="text-base font-semibold">NemoAI — Acesso Restrito</h1>
           </div>
           <p className="text-xs text-zinc-400">
-            Digite seu PIN para acessar conversas e memórias.
+            Digite seu PIN para ver suas conversas e usar a IA.
           </p>
           <input
             type="password"
@@ -258,7 +256,7 @@ export default function NemoAIPage() {
             disabled={pinLoading}
             className="w-full rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 py-2 text-sm font-semibold transition disabled:opacity-50"
           >
-            {pinLoading ? 'Verificando...' : 'Entrar'}
+            {pinLoading ? 'Entrando...' : 'Entrar'}
           </button>
         </form>
       </main>
@@ -281,17 +279,28 @@ export default function NemoAIPage() {
       >
         <div className="p-3.5 border-b border-zinc-800 flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-sm">
-            <Sparkles className="w-4 h-4 text-emerald-400" />
+            <Bot className="w-4 h-4 text-emerald-400" />
             <span>NemoAI</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setSidebarOpen(false)}
-            className="md:hidden p-1 text-zinc-400 hover:text-zinc-100"
-            aria-label="Fechar menu"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={handleLockNow}
+              title="Bloquear tela"
+              aria-label="Bloquear tela"
+              className="p-1.5 rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              <Lock className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(false)}
+              className="md:hidden p-1 text-zinc-400 hover:text-zinc-100"
+              aria-label="Fechar menu"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         <div className="p-3">
@@ -307,19 +316,38 @@ export default function NemoAIPage() {
 
         <div className="flex-1 min-h-0 overflow-y-auto px-3 space-y-1">
           {conversations.map((conv) => (
-            <button
-              type="button"
+            <div
               key={conv.id}
               onClick={() => handleSelectConversation(conv.id)}
-              className={`w-full flex items-center gap-2 rounded-xl px-3 py-2 text-left text-xs sm:text-sm transition truncate ${
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handleSelectConversation(conv.id);
+                }
+              }}
+              className={`group w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs sm:text-sm transition cursor-pointer ${
                 currentConvId === conv.id
                   ? 'bg-zinc-800 text-zinc-100'
                   : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'
               }`}
             >
-              <MessageSquare className="w-4 h-4 shrink-0" />
-              <span className="truncate">{conv.title || 'Conversa'}</span>
-            </button>
+              <div className="flex items-center gap-2 min-w-0">
+                <MessageSquare className="w-4 h-4 shrink-0" />
+                <span className="truncate">{conv.title || 'Conversa'}</span>
+              </div>
+              <button
+                type="button"
+                onClick={(e) => handleDeleteConversation(e, conv.id)}
+                disabled={deletingConvId === conv.id}
+                title="Excluir conversa"
+                aria-label={`Excluir conversa ${conv.title || 'Conversa'}`}
+                className="p-1 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-zinc-900/80 transition shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
           ))}
         </div>
 
@@ -360,6 +388,7 @@ export default function NemoAIPage() {
             >
               <Menu className="w-5 h-5" />
             </button>
+            <Bot className="w-4 h-4 text-emerald-400 shrink-0" />
             <span className="font-semibold text-sm truncate">NemoAI</span>
           </div>
 
@@ -372,7 +401,7 @@ export default function NemoAIPage() {
           <div className="max-w-3xl mx-auto h-full flex flex-col space-y-3">
             {messages.length === 0 && !loading && (
               <div className="my-auto flex flex-col items-center justify-center text-center text-zinc-400 px-2 py-8 space-y-2">
-                <Sparkles className="w-7 h-7 text-emerald-400" />
+                <Bot className="w-8 h-8 text-emerald-400" />
                 <h2 className="text-base font-semibold text-zinc-100">Como posso ajudar hoje?</h2>
                 <p className="text-xs text-zinc-400">
                   Escolha um modo abaixo ou digite sua mensagem.
