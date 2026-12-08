@@ -200,5 +200,229 @@ export default function NemoAIPage() {
     setSidebarOpen(false);
   }
 
-  function handleChangePinSubmit(e
+    function handleChangePinSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setChangePinMsg('');
+
+    if (!activeProfile) return;
+
+    if (currentPinInput.trim() !== activeProfile.pin) {
+      setChangePinMsg('PIN atual incorreto.');
+      return;
+    }
+
+    const nextPin = newPinInput.trim();
+    if (nextPin.length < 4) {
+      setChangePinMsg('Use pelo menos 4 caracteres no novo PIN.');
+      return;
+    }
+
+    const pinInUse = profiles.some((p) => p.id !== activeProfile.id && p.pin === nextPin);
+    if (pinInUse) {
+      setChangePinMsg('Esse PIN já pertence a outro usuário.');
+      return;
+    }
+
+    const updatedProfile: UserProfile = { ...activeProfile, pin: nextPin };
+    const updatedList = profiles.map((p) => (p.id === activeProfile.id ? updatedProfile : p));
+    saveProfiles(updatedList);
+    setActiveProfile(updatedProfile);
+    setCurrentPinInput('');
+    setNewPinInput('');
+    setChangePinMsg('PIN atualizado com sucesso.');
+  }
+
+  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const isTextLike =
+      file.type.startsWith('text/') ||
+      /\.(txt|md|json|csv|js|jsx|ts|tsx|py|html|css|sql|xml|yaml|yml|log|env|sh|ps1)$/i.test(
+        file.name
+      );
+
+    if (isTextLike && file.size <= 512000) {
+      const textContent = await file.text();
+      setAttachedFile({
+        name: file.name,
+        type: file.type || 'text/plain',
+        size: file.size,
+        textContent,
+      });
+    } else {
+      const reader = new FileReader();
+      reader.onload = () => {
+        setAttachedFile({
+          name: file.name,
+          type: file.type || 'application/octet-stream',
+          size: file.size,
+          dataUrl: typeof reader.result === 'string' ? reader.result : undefined,
+        });
+      };
+      reader.readAsDataURL(file);
+    }
+
+    e.target.value = '';
+  }
+
+  async function loadConversations(profile: UserProfile) {
+    try {
+      const url = `/api/conversations?profileId=${encodeURIComponent(profile.id)}`;
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      const rawList = Array.isArray(data)
+        ? data
+        : Array.isArray(data?.conversations)
+        ? data.conversations
+        : [];
+
+      const filtered = rawList.filter(
+        (c: Conversation) => !c.profileId || c.profileId === profile.id
+      );
+      setConversations(filtered);
+
+      if (filtered.length > 0 && !currentConvId) {
+        const firstId = profile.defaultConvId || filtered[0].id;
+        const exists = filtered.some((c: Conversation) => c.id === firstId);
+        if (exists) {
+          handleSelectConversation(firstId);
+        }
+      }
+    } catch {
+      // Mantém lista atual se rota não responder
+    }
+  }
+
+  async function handleSelectConversation(convId: string) {
+    setCurrentConvId(convId);
+    setSidebarOpen(false);
+    setLoading(true);
+    try {
+      const query = activeProfile ? `?profileId=${encodeURIComponent(activeProfile.id)}` : '';
+      const res = await fetch(`/api/conversations/${convId}${query}`, { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.messages)) {
+          setMessages(data.messages);
+        }
+      }
+    } catch {
+      // Mantém mensagens atuais em caso de falha
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleDeleteConversation(e: React.MouseEvent, convId: string) {
+    e.stopPropagation();
+    if (deletingConvId) return;
+    setDeletingConvId(convId);
+
+    try {
+      const query = activeProfile ? `?profileId=${encodeURIComponent(activeProfile.id)}` : '';
+      await fetch(`/api/conversations/${convId}${query}`, {
+        method: 'DELETE',
+      });
+    } catch {
+      // Remove localmente mesmo se rota não retornar corpo
+    } finally {
+      setConversations((prev) => prev.filter((item) => item.id !== convId));
+      if (currentConvId === convId) {
+        setCurrentConvId(null);
+        setMessages([]);
+      }
+      setDeletingConvId(null);
+    }
+  }
+
+  function handleNewChat() {
+    setCurrentConvId(null);
+    setMessages([]);
+    setAttachedFile(null);
+    setSidebarOpen(false);
+  }
+
+  async function handleSend(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    const rawText = input.trim();
+    if ((!rawText && !attachedFile) || loading || !activeProfile) return;
+
+    const currentFile = attachedFile;
+    let combinedMessage = rawText;
+
+    if (currentFile) {
+      if (currentFile.textContent) {
+        const snippet = currentFile.textContent.slice(0, 12000);
+        combinedMessage = `${rawText || 'Analise o arquivo enviado:'}\n\n[Arquivo: ${
+          currentFile.name
+        }]\n\`\`\`\n${snippet}\n\`\`\``;
+      } else {
+        combinedMessage = `${
+          rawText || 'Arquivo anexado:'
+        }\n\n[Arquivo anexado: ${currentFile.name} (${Math.max(
+          1,
+          Math.round(currentFile.size / 1024)
+        )} KB)]`;
+      }
+    }
+
+    const displayContent = currentFile
+      ? `${rawText ? `${rawText}\n` : ''}📎 ${currentFile.name}`
+      : combinedMessage;
+
+    const nextMessages: Message[] = [
+      ...messages,
+      {
+        role: 'user',
+        content: displayContent,
+        attachmentName: currentFile?.name,
+      },
+    ];
+
+    setMessages(nextMessages);
+    setInput('');
+    setAttachedFile(null);
+    setLoading(true);
+
+    try {
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: combinedMessage,
+          messages: nextMessages,
+          conversationId: currentConvId,
+          profileId: activeProfile.id,
+          profileName: activeProfile.name,
+          model,
+          mode,
+          memoryEnabled: memoryActive,
+          memoryIndefinite: memoryActive,
+          file: currentFile
+            ? {
+                name: currentFile.name,
+                type: currentFile.type,
+                size: currentFile.size,
+                textContent: currentFile.textContent,
+                dataUrl: currentFile.dataUrl,
+              }
+            : undefined,
+        }),
+      });
+
+      const data = await res.json();
+
+      if (data?.conversationId && !currentConvId) {
+        setCurrentConvId(data.conversationId);
+        const updatedProfile = { ...activeProfile, defaultConvId: data.conversationId };
+        const updatedList = profiles.map((p) =>
+          p.id === activeProfile.id ? updatedProfile : p
+        );
+        saveProfiles(updatedList);
+        setActiveProfile(updatedProfile);
+        loadConversations(updatedProfile);
+      }
+      
                                  
