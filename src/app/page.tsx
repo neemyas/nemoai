@@ -22,6 +22,8 @@ import {
   UserPlus,
   ImagePlus,
   Download,
+  Mic,
+  Square,
 } from 'lucide-react';
 
 type UserAccount = {
@@ -259,6 +261,7 @@ type AttachedFile = {
   size: number;
   textContent?: string;
   dataUrl?: string;
+  rawFile?: File;
 };
 
 const MODELS = [
@@ -289,6 +292,11 @@ export default function NemoAIPage() {
   const [memoryActive, setMemoryActive] = useState<boolean>(true);
   const [memoryNotes, setMemoryNotes] = useState<string[]>([]);
   const [attachedFile, setAttachedFile] = useState<AttachedFile | null>(null);
+
+  const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [deletedConvIds, setDeletedConvIds] = useState<string[]>([]);
@@ -352,7 +360,9 @@ export default function NemoAIPage() {
           }
         }
 
-        const rawGoogleUser = window.localStorage.getItem(STORAGE_GOOGLE_USER_KEY);
+        const rawGoogleUser = window.localStorage.getItem(
+          STORAGE_GOOGLE_USER_KEY
+        );
         const savedSessionId = window.localStorage.getItem(STORAGE_SESSION_KEY);
 
         if (rawGoogleUser && savedSessionId) {
@@ -472,7 +482,7 @@ export default function NemoAIPage() {
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, loading]);
+  }, [messages, loading, transcribing]);
 
   function persistAccounts(next: UserAccount[]) {
     setAccounts(next);
@@ -627,9 +637,109 @@ export default function NemoAIPage() {
     setSidebarOpen(false);
   }
 
+  async function transcribeAudioBlob(blob: Blob, filename: string): Promise<string> {
+    const formData = new FormData();
+    formData.append('file', blob, filename);
+
+    const res = await fetch('/api/transcribe', {
+      method: 'POST',
+      body: formData,
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data?.error || 'Erro ao transcrever áudio.');
+    }
+    return typeof data?.text === 'string' ? data.text.trim() : '';
+  }
+
+  async function handleToggleRecording() {
+    if (loading || transcribing) return;
+
+    if (recording) {
+      mediaRecorderRef.current?.stop();
+      setRecording(false);
+      return;
+    }
+
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        alert('Seu navegador não suporta gravação de áudio.');
+        return;
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : MediaRecorder.isTypeSupported('audio/mp4')
+          ? 'audio/mp4'
+          : '';
+
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        const blobType = recorder.mimeType || 'audio/webm';
+        const ext = blobType.includes('mp4') ? 'm4a' : 'webm';
+        const audioBlob = new Blob(audioChunksRef.current, { type: blobType });
+
+        if (audioBlob.size < 500) return;
+
+        setTranscribing(true);
+        try {
+          const text = await transcribeAudioBlob(audioBlob, `voz.${ext}`);
+          if (text) {
+            await sendPromptDirectly(text, `🎤 ${text}`);
+          }
+        } catch (err: unknown) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Não consegui entender o áudio.';
+          setMessages((prev) => [
+            ...prev,
+            { role: 'assistant', content: `Erro no áudio: ${msg}` },
+          ]);
+        } finally {
+          setTranscribing(false);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+    } catch {
+      alert('Permita o acesso ao microfone no navegador para enviar áudio.');
+      setRecording(false);
+    }
+  }
+
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+
+    const isAudioFile =
+      file.type.startsWith('audio/') ||
+      /\.(mp3|wav|ogg|m4a|webm|aac|flac)$/i.test(file.name);
+
+    if (isAudioFile) {
+      setAttachedFile({
+        name: file.name,
+        type: file.type || 'audio/mpeg',
+        size: file.size,
+        rawFile: file,
+      });
+      e.target.value = '';
+      return;
+    }
 
     const isTextLike =
       file.type.startsWith('text/') ||
@@ -809,56 +919,25 @@ export default function NemoAIPage() {
     setSidebarOpen(false);
   }
 
-  async function handleSend(e?: React.FormEvent) {
-    if (e) e.preventDefault();
-    const rawText = input.trim();
-    if ((!rawText && !attachedFile) || loading || !currentUser) return;
-
-    const currentFile = attachedFile;
-    const isImageFile = Boolean(
-      currentFile && currentFile.type.startsWith('image/')
-    );
-    const wantsImageGen =
-      mode === 'Imagem' ||
-      /^\/?(imagem|gerar imagem|crie uma imagem|gera uma imagem)\b/i.test(
-        rawText
-      );
-
-    let combinedMessage = rawText;
-
-    if (currentFile) {
-      if (isImageFile) {
-        combinedMessage = `${
-          rawText || 'Leia e descreva o que aparece nesta imagem em detalhes:'
-        }\n\n[Imagem anexada: ${currentFile.name}]`;
-      } else if (currentFile.textContent) {
-        const snippet = currentFile.textContent.slice(0, 12000);
-        combinedMessage = `${
-          rawText || 'Analise o arquivo enviado:'
-        }\n\n[Arquivo: ${currentFile.name}]\n\`\`\`\n${snippet}\n\`\`\``;
-      } else {
-        combinedMessage = `${
-          rawText || 'Arquivo anexado:'
-        }\n\n[Arquivo anexado: ${currentFile.name} (${Math.max(
-          1,
-          Math.round(currentFile.size / 1024)
-        )} KB)]`;
-      }
+  async function sendPromptDirectly(
+    promptText: string,
+    userBubbleText: string,
+    options?: {
+      imageSrc?: string;
+      attachmentName?: string;
+      filePayload?: AttachedFile | null;
+      wantsImageGen?: boolean;
     }
-
-    const displayContent = currentFile
-      ? `${rawText ? `${rawText}\n` : ''}${isImageFile ? '🖼️' : '📎'} ${
-          currentFile.name
-        }`
-      : rawText;
+  ) {
+    if (!currentUser) return;
 
     const nextMessages: Message[] = [
       ...messages,
       {
         role: 'user',
-        content: displayContent,
-        imageSrc: isImageFile ? currentFile?.dataUrl : undefined,
-        attachmentName: currentFile?.name,
+        content: userBubbleText,
+        imageSrc: options?.imageSrc,
+        attachmentName: options?.attachmentName,
       },
     ];
 
@@ -866,9 +945,7 @@ export default function NemoAIPage() {
       ? currentConvId!
       : currentConvId || `conv_${Date.now()}`;
     const existingConv = conversations.find((c) => c.id === localConvId);
-    const initialTopic = inferQuickTopicTitle(
-      rawText || currentFile?.name || 'Conversa'
-    );
+    const initialTopic = inferQuickTopicTitle(promptText);
 
     const draftConv: Conversation = {
       id: localConvId,
@@ -890,15 +967,10 @@ export default function NemoAIPage() {
     setCurrentConvId(localConvId);
     persistConversations(currentUser.id, updatedConvsBeforeReply);
     setMessages(nextMessages);
-    setInput('');
-    setAttachedFile(null);
-    if (mode === 'Imagem') {
-      setMode('Padrão');
-    }
     setLoading(true);
 
-    if (memoryActive && rawText) {
-      appendMemoryNote(currentUser.id, rawText);
+    if (memoryActive && promptText) {
+      appendMemoryNote(currentUser.id, promptText);
     }
 
     try {
@@ -913,7 +985,7 @@ export default function NemoAIPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          message: combinedMessage,
+          message: promptText,
           messages: nextMessages.map((m) => ({
             role: m.role,
             content: m.content,
@@ -923,18 +995,18 @@ export default function NemoAIPage() {
           userEmail: currentUser.email,
           model,
           mode,
-          generateImage: wantsImageGen,
-          imageDataUrl: isImageFile ? currentFile?.dataUrl : undefined,
+          generateImage: Boolean(options?.wantsImageGen),
+          imageDataUrl: options?.imageSrc,
           memoryEnabled: memoryActive,
           memoryIndefinite: memoryActive,
           memoryNotes: memoryActive ? memoryNotes : [],
-          file: currentFile
+          file: options?.filePayload
             ? {
-                name: currentFile.name,
-                type: currentFile.type,
-                size: currentFile.size,
-                textContent: currentFile.textContent,
-                dataUrl: currentFile.dataUrl,
+                name: options.filePayload.name,
+                type: options.filePayload.type,
+                size: options.filePayload.size,
+                textContent: options.filePayload.textContent,
+                dataUrl: options.filePayload.dataUrl,
               }
             : undefined,
         }),
@@ -1009,7 +1081,7 @@ export default function NemoAIPage() {
       if (memoryActive) {
         appendMemoryNote(
           currentUser.id,
-          `${rawText} -> ${replyText.slice(0, 180)}`
+          `${promptText} -> ${replyText.slice(0, 180)}`
         );
       }
     } catch {
@@ -1025,6 +1097,91 @@ export default function NemoAIPage() {
     } finally {
       setLoading(false);
     }
+  }
+
+  async function handleSend(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    const rawText = input.trim();
+    if ((!rawText && !attachedFile) || loading || transcribing || !currentUser)
+      return;
+
+    const currentFile = attachedFile;
+    setInput('');
+    setAttachedFile(null);
+    if (mode === 'Imagem') {
+      setMode('Padrão');
+    }
+
+    if (currentFile?.rawFile) {
+      setTranscribing(true);
+      try {
+        const transcribed = await transcribeAudioBlob(
+          currentFile.rawFile,
+          currentFile.name
+        );
+        setTranscribing(false);
+        const finalPrompt = rawText
+          ? `${rawText}\n\n[Transcrição do áudio ${currentFile.name}]: ${transcribed}`
+          : transcribed;
+        const bubble = rawText
+          ? `${rawText}\n🎤 ${currentFile.name}: "${transcribed}"`
+          : `🎤 ${currentFile.name}: "${transcribed}"`;
+        await sendPromptDirectly(finalPrompt, bubble);
+      } catch (err: unknown) {
+        setTranscribing(false);
+        const msg =
+          err instanceof Error ? err.message : 'Erro ao processar áudio.';
+        setMessages((prev) => [
+          ...prev,
+          { role: 'assistant', content: `Erro no áudio: ${msg}` },
+        ]);
+      }
+      return;
+    }
+
+    const isImageFile = Boolean(
+      currentFile && currentFile.type.startsWith('image/')
+    );
+    const wantsImageGen =
+      mode === 'Imagem' ||
+      /^\/?(imagem|gerar imagem|crie uma imagem|gera uma imagem)\b/i.test(
+        rawText
+      );
+
+    let combinedMessage = rawText;
+
+    if (currentFile) {
+      if (isImageFile) {
+        combinedMessage = `${
+          rawText || 'Leia e descreva o que aparece nesta imagem em detalhes:'
+        }\n\n[Imagem anexada: ${currentFile.name}]`;
+      } else if (currentFile.textContent) {
+        const snippet = currentFile.textContent.slice(0, 12000);
+        combinedMessage = `${
+          rawText || 'Analise o arquivo enviado:'
+        }\n\n[Arquivo: ${currentFile.name}]\n\`\`\`\n${snippet}\n\`\`\``;
+      } else {
+        combinedMessage = `${
+          rawText || 'Arquivo anexado:'
+        }\n\n[Arquivo anexado: ${currentFile.name} (${Math.max(
+          1,
+          Math.round(currentFile.size / 1024)
+        )} KB)]`;
+      }
+    }
+
+    const displayContent = currentFile
+      ? `${rawText ? `${rawText}\n` : ''}${isImageFile ? '🖼️' : '📎'} ${
+          currentFile.name
+        }`
+      : rawText;
+
+    await sendPromptDirectly(combinedMessage, displayContent, {
+      imageSrc: isImageFile ? currentFile?.dataUrl : undefined,
+      attachmentName: currentFile?.name,
+      filePayload: currentFile,
+      wantsImageGen,
+    });
   }
 
   if (!authReady) {
@@ -1327,15 +1484,15 @@ export default function NemoAIPage() {
 
         <main className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 py-4">
           <div className="max-w-3xl mx-auto h-full flex flex-col space-y-3">
-            {messages.length === 0 && !loading && (
+            {messages.length === 0 && !loading && !transcribing && (
               <div className="my-auto flex flex-col items-center justify-center text-center text-zinc-400 px-2 py-8 space-y-2">
                 <Bot className="w-8 h-8 text-emerald-400" />
                 <h2 className="text-base font-semibold text-zinc-100">
                   Como posso ajudar hoje?
                 </h2>
                 <p className="text-xs text-zinc-400">
-                  Escolha um modo abaixo, envie uma imagem/arquivo ou digite sua
-                  mensagem.
+                  Digite, envie uma imagem/arquivo ou toque no microfone para
+                  falar.
                 </p>
               </div>
             )}
@@ -1400,10 +1557,10 @@ export default function NemoAIPage() {
               );
             })}
 
-            {loading && (
+            {(loading || transcribing) && (
               <div className="flex justify-start">
                 <div className="rounded-2xl bg-zinc-900 border border-zinc-800 px-3.5 py-2 text-xs text-zinc-400">
-                  Pensando...
+                  {transcribing ? 'Ouvindo e transcrevendo áudio...' : 'Pensando...'}
                 </div>
               </div>
             )}
@@ -1459,33 +1616,60 @@ export default function NemoAIPage() {
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*,.txt,.md,.json,.csv,.js,.jsx,.ts,.tsx,.py,.html,.css,.sql,.xml,.yaml,.yml,.log,.pdf"
+              accept="image/*,audio/*,.mp3,.wav,.ogg,.m4a,.webm,.txt,.md,.json,.csv,.js,.jsx,.ts,.tsx,.py,.html,.css,.sql,.xml,.yaml,.yml,.log,.pdf"
               onChange={handleFileChange}
               className="hidden"
             />
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              title="Enviar imagem ou arquivo"
-              aria-label="Enviar imagem ou arquivo"
+              title="Enviar imagem, áudio ou arquivo"
+              aria-label="Enviar imagem, áudio ou arquivo"
               className="shrink-0 rounded-xl border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 p-2.5 transition"
             >
               <Paperclip className="w-4 h-4" />
             </button>
+
+            <button
+              type="button"
+              onClick={handleToggleRecording}
+              disabled={loading || transcribing}
+              title={recording ? 'Parar gravação e enviar' : 'Gravar áudio'}
+              aria-label={recording ? 'Parar gravação' : 'Gravar áudio'}
+              className={`shrink-0 rounded-xl border p-2.5 transition disabled:opacity-40 ${
+                recording
+                  ? 'border-red-500 bg-red-500/20 text-red-400 animate-pulse'
+                  : 'border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-300'
+              }`}
+            >
+              {recording ? (
+                <Square className="w-4 h-4" />
+              ) : (
+                <Mic className="w-4 h-4" />
+              )}
+            </button>
+
             <input
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder={
-                mode === 'Imagem'
-                  ? 'Descreva a imagem que deseja gerar...'
-                  : 'Digite sua mensagem para o NemoAI...'
+                recording
+                  ? 'Gravando áudio... toque no quadrado para enviar'
+                  : mode === 'Imagem'
+                    ? 'Descreva a imagem que deseja gerar...'
+                    : 'Digite ou grave um áudio para o NemoAI...'
               }
               className="flex-1 min-w-0 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-emerald-400"
             />
             <button
               type="submit"
-              disabled={loading || (!input.trim() && !attachedFile)}
+              disabled={
+                loading ||
+                transcribing ||
+                recording ||
+                (!input.trim() && !attachedFile)
+              }
               className="shrink-0 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 p-2.5 transition disabled:opacity-40"
               aria-label="Enviar mensagem"
             >
