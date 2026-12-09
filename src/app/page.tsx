@@ -779,4 +779,515 @@ export default function NemoAIPage() {
       const data = await res.json();
 
       generatedImageSrc =
-        data
+        data?.imageUrl ||
+        data?.image ||
+        data?.dataUrl ||
+        (data?.base64 ? `data:image/png;base64,${data.base64}` : undefined);
+
+      generatedDownloadUrl =
+        typeof data?.downloadUrl === 'string' ? data.downloadUrl : undefined;
+
+      const rawReply =
+        data?.reply ||
+        data?.response ||
+        data?.message ||
+        data?.content ||
+        (generatedImageSrc ? 'Imagem gerada:' : data?.error) ||
+        'Sem resposta.';
+
+      const cleanReply = String(rawReply).includes(
+        'invalid input syntax for type uuid'
+      )
+        ? 'Resposta recebida, mas o ID da conversa no banco estava em formato inválido. Tente enviar novamente.'
+        : String(rawReply);
+
+      replyText = cleanReply;
+      if (isUuid(data?.conversationId)) {
+        returnedConvId = data.conversationId;
+      }
+
+      const finalMessages: Message[] = [
+        ...nextMessages,
+        {
+          role: 'assistant',
+          content: replyText,
+          imageSrc: generatedImageSrc,
+          downloadUrl: generatedDownloadUrl,
+        },
+      ];
+
+      setMessages(finalMessages);
+
+      const finalConvId = returnedConvId || localConvId;
+      setCurrentConvId(finalConvId);
+
+      const finalConvs = updatedConvsBeforeReply.map((c) =>
+        c.id === localConvId
+          ? {
+              ...c,
+              id: finalConvId,
+              userId: currentUser.id,
+              updatedAt: Date.now(),
+              messages: finalMessages,
+            }
+          : c
+      );
+      persistConversations(currentUser.id, finalConvs);
+
+      if (memoryActive) {
+        appendMemoryNote(
+          currentUser.id,
+          `${rawText} -> ${replyText.slice(0, 180)}`
+        );
+      }
+    } catch {
+      const fallbackMessages: Message[] = [
+        ...nextMessages,
+        { role: 'assistant', content: 'Erro de conexão ao enviar mensagem.' },
+      ];
+      setMessages(fallbackMessages);
+      const fallbackConvs = updatedConvsBeforeReply.map((c) =>
+        c.id === localConvId ? { ...c, messages: fallbackMessages } : c
+      );
+      persistConversations(currentUser.id, fallbackConvs);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  if (!authReady) {
+    return (
+      <main className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
+        <p className="text-sm text-zinc-400">Carregando NemoAI...</p>
+      </main>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <main className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
+        <form
+          onSubmit={handleAuthSubmit}
+          className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900 p-6 space-y-4 shadow-xl"
+        >
+          <div className="flex items-center gap-2 text-zinc-100">
+            <Bot className="w-5 h-5 text-emerald-400" />
+            <h1 className="text-base font-semibold">
+              {authMode === 'register'
+                ? 'Criar conta — NemoAI'
+                : 'Entrar — NemoAI'}
+            </h1>
+          </div>
+
+          <p className="text-xs text-zinc-400">
+            {authMode === 'register'
+              ? 'Cadastre seu e-mail e senha no primeiro uso. Você ficará conectado neste aparelho.'
+              : 'Entre com seu e-mail e senha para acessar suas conversas e memória.'}
+          </p>
+
+          {authMode === 'register' && (
+            <div className="relative">
+              <UserPlus className="w-4 h-4 text-zinc-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                placeholder="Seu nome"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 pl-9 pr-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-400"
+              />
+            </div>
+          )}
+
+          <div className="relative">
+            <Mail className="w-4 h-4 text-zinc-400 absolute left-3 top-2.5" />
+            <input
+              type="email"
+              value={emailInput}
+              onChange={(e) => setEmailInput(e.target.value)}
+              placeholder="seu@email.com"
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 pl-9 pr-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-400"
+              autoFocus
+            />
+          </div>
+
+          <div className="relative">
+            <Lock className="w-4 h-4 text-zinc-400 absolute left-3 top-2.5" />
+            <input
+              type="password"
+              value={passwordInput}
+              onChange={(e) => setPasswordInput(e.target.value)}
+              placeholder="Sua senha (mín. 4 caracteres)"
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 pl-9 pr-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-400"
+            />
+          </div>
+
+          {authError && <p className="text-xs text-red-400">{authError}</p>}
+
+          <button
+            type="submit"
+            className="w-full rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 py-2 text-sm font-semibold transition"
+          >
+            {authMode === 'register' ? 'Cadastrar e entrar' : 'Entrar'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setAuthMode(authMode === 'login' ? 'register' : 'login');
+              setAuthError('');
+            }}
+            className="w-full text-xs text-zinc-400 hover:text-zinc-200 transition pt-1"
+          >
+            {authMode === 'login'
+              ? 'Ainda não tem conta? Cadastrar e-mail e senha'
+              : 'Já tem conta? Fazer login'}
+          </button>
+        </form>
+      </main>
+    );
+  }
+
+  return (
+    <div className="flex h-dvh w-full bg-zinc-950 text-zinc-100 overflow-hidden">
+      {sidebarOpen && (
+        <div
+          onClick={() => setSidebarOpen(false)}
+          className="fixed inset-0 z-20 bg-black/60 md:hidden"
+        />
+      )}
+
+      <aside
+        className={`fixed md:static inset-y-0 left-0 z-30 w-64 shrink-0 bg-zinc-900 border-r border-zinc-800 flex flex-col min-h-0 transition-transform duration-200 ${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
+        }`}
+      >
+        <div className="p-3.5 border-b border-zinc-800 flex items-center justify-between">
+          <div className="flex items-center gap-2 font-semibold text-sm min-w-0">
+            <Bot className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span className="truncate">{currentUser.name}</span>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={handleLogout}
+              title="Sair ou trocar de conta"
+              aria-label="Sair ou trocar de conta"
+              className="p-1.5 rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(false)}
+              className="md:hidden p-1 text-zinc-400 hover:text-zinc-100"
+              aria-label="Fechar menu"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="p-3 space-y-2">
+          <button
+            type="button"
+            onClick={handleNewChat}
+            className="w-full flex items-center justify-center gap-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 px-3 py-2 text-xs sm:text-sm font-medium transition"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Nova conversa</span>
+          </button>
+
+          {conversations.length > 0 && (
+            <button
+              type="button"
+              onClick={handleClearOldConversations}
+              className="w-full flex items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950/60 hover:bg-red-950/30 hover:border-red-900/50 text-zinc-400 hover:text-red-300 px-3 py-1.5 text-xs transition"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Excluir antigas</span>
+            </button>
+          )}
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto px-3 space-y-1">
+          {conversations.map((conv) => (
+            <div
+              key={conv.id}
+              onClick={() => handleSelectConversation(conv)}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handleSelectConversation(conv);
+                }
+              }}
+              className={`group w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs sm:text-sm transition cursor-pointer ${
+                currentConvId === conv.id
+                  ? 'bg-zinc-800 text-zinc-100'
+                  : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <MessageSquare className="w-4 h-4 shrink-0" />
+                <span className="truncate">{conv.title || 'Conversa'}</span>
+              </div>
+              <button
+                type="button"
+                onClick={(e) => handleDeleteConversation(e, conv.id)}
+                disabled={deletingConvId === conv.id}
+                title="Excluir conversa"
+                aria-label={`Excluir conversa ${conv.title || 'Conversa'}`}
+                className="p-1 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-zinc-900/80 transition shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+
+        <div className="p-3 border-t border-zinc-800 space-y-2.5">
+          <div>
+            <label className="flex items-center gap-1.5 text-xs text-zinc-400 mb-1">
+              <Cpu className="w-3.5 h-3.5" />
+              <span>Modelo</span>
+            </label>
+            <select
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-zinc-100 outline-none"
+            >
+              {MODELS.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 text-xs text-zinc-400">
+            <span>Modo: {mode}</span>
+            <span
+              className={memoryActive ? 'text-emerald-400' : 'text-zinc-500'}
+            >
+              {memoryActive ? 'Memória eterna ON' : 'Memória OFF'}
+            </span>
+          </div>
+        </div>
+      </aside>
+
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        <header className="h-12 shrink-0 border-b border-zinc-800 bg-zinc-950 px-3 sm:px-4 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              className="md:hidden p-1.5 rounded-lg text-zinc-300 hover:bg-zinc-800"
+              aria-label="Abrir menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <Bot className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span className="font-semibold text-sm truncate">NemoAI</span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={toggleMemory}
+              title={
+                memoryActive
+                  ? 'Memória por tempo indeterminado ATIVA (clique para desativar)'
+                  : 'Memória por tempo indeterminado DESATIVADA (clique para ativar)'
+              }
+              aria-label="Alternar memória por tempo indeterminado"
+              className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium border transition ${
+                memoryActive
+                  ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
+                  : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <Brain className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">
+                {memoryActive ? 'Memória ∞' : 'Memória off'}
+              </span>
+            </button>
+
+            <span className="text-xs px-2.5 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300">
+              {mode}
+            </span>
+          </div>
+        </header>
+
+        <main className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 py-4">
+          <div className="max-w-3xl mx-auto h-full flex flex-col space-y-3">
+            {messages.length === 0 && !loading && (
+              <div className="my-auto flex flex-col items-center justify-center text-center text-zinc-400 px-2 py-8 space-y-2">
+                <Bot className="w-8 h-8 text-emerald-400" />
+                <h2 className="text-base font-semibold text-zinc-100">
+                  Como posso ajudar hoje?
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  Escolha um modo abaixo, envie uma imagem/arquivo ou digite sua
+                  mensagem.
+                </p>
+              </div>
+            )}
+
+            {messages.map((msg, idx) => {
+              const parsed =
+                msg.role === 'assistant'
+                  ? extractMarkdownImage(msg.content)
+                  : { cleanText: msg.content, imageUrl: undefined };
+              const resolvedImage =
+                msg.imageSrc ||
+                (msg.role === 'assistant' ? parsed.imageUrl : undefined);
+              const textToShow =
+                msg.role === 'assistant' ? parsed.cleanText : msg.content;
+              const isGeneratedAssistantImage =
+                msg.role === 'assistant' && Boolean(resolvedImage);
+
+              return (
+                <div
+                  key={msg.id || idx}
+                  className={`flex ${
+                    msg.role === 'user' ? 'justify-end' : 'justify-start'
+                  }`}
+                >
+                  <div
+                    className={`max-w-[88%] sm:max-w-[75%] rounded-2xl px-3.5 py-2.5 text-sm break-words space-y-2 ${
+                      msg.role === 'user'
+                        ? 'bg-emerald-500 text-zinc-950 font-medium whitespace-pre-wrap'
+                        : 'bg-zinc-900 text-zinc-100 border border-zinc-800'
+                    }`}
+                  >
+                    {resolvedImage && (
+                      <div className="space-y-2">
+                        <img
+                          src={resolvedImage}
+                          alt={msg.attachmentName || 'Imagem'}
+                          className="max-h-72 w-auto rounded-xl object-contain"
+                        />
+                        {isGeneratedAssistantImage && (
+                          <a
+                            href={buildDownloadHref(
+                              resolvedImage,
+                              msg.downloadUrl
+                            )}
+                            download="nemoai-imagem.jpg"
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-100 transition"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Baixar imagem</span>
+                          </a>
+                        )}
+                      </div>
+                    )}
+                    {textToShow &&
+                      (msg.role === 'assistant' ? (
+                        <FormattedAssistantText text={textToShow} />
+                      ) : (
+                        <div>{textToShow}</div>
+                      ))}
+                  </div>
+                </div>
+              );
+            })}
+
+            {loading && (
+              <div className="flex justify-start">
+                <div className="rounded-2xl bg-zinc-900 border border-zinc-800 px-3.5 py-2 text-xs text-zinc-400">
+                  Pensando...
+                </div>
+              </div>
+            )}
+
+            <div ref={messagesEndRef} />
+          </div>
+        </main>
+
+        <div className="shrink-0 border-t border-zinc-800 bg-zinc-950 px-3 sm:px-4 py-2.5 space-y-2">
+          {attachedFile && (
+            <div className="max-w-3xl mx-auto flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200">
+              <div className="flex items-center gap-2 min-w-0">
+                <Paperclip className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate">{attachedFile.name}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAttachedFile(null)}
+                aria-label="Remover arquivo anexado"
+                className="p-0.5 text-zinc-400 hover:text-zinc-100 shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <div className="max-w-3xl mx-auto flex items-center gap-2 overflow-x-auto pb-0.5">
+            {QUICK_MODES.map((item) => {
+              const Icon = item.icon;
+              const active = mode === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setMode(active ? 'Padrão' : item.id)}
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition shrink-0 ${
+                    active
+                      ? 'bg-emerald-500 text-zinc-950'
+                      : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800 border border-zinc-800'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <form
+            onSubmit={handleSend}
+            className="max-w-3xl mx-auto flex items-center gap-2"
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*,.txt,.md,.json,.csv,.js,.jsx,.ts,.tsx,.py,.html,.css,.sql,.xml,.yaml,.yml,.log,.pdf"
+              onChange={handleFileChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title="Enviar imagem ou arquivo"
+              aria-label="Enviar imagem ou arquivo"
+              className="shrink-0 rounded-xl border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 p-2.5 transition"
+            >
+              <Paperclip className="w-4 h-4" />
+            </button>
+            <input
+              type="text"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder={
+                mode === 'Imagem'
+                  ? 'Descreva a imagem que deseja gerar...'
+                  : 'Digite sua mensagem para o NemoAI...'
+              }
+              className="flex-1 min-w-0 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-emerald-400"
+            />
+            <button
+              type="submit"
+              disabled={loading || (!input.trim() && !attachedFile)}
+              className="shrink-0 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 p-2.5 transition disabled:opacity-40"
+              aria-label="Enviar mensagem"
+            >
+              <Send className="w-4 h-4" />
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+}
