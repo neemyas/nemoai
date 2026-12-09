@@ -43,6 +43,61 @@ function isUuid(value: string | null | undefined): boolean {
 }
 
 /* ------------------------------------------------------------------ */
+/* TEMA CURTO DA CONVERSA                                              */
+/* ------------------------------------------------------------------ */
+function buildTopicTitle(userMsg: string, assistantReply: string): string {
+  const cleanedUser = userMsg
+    .replace(/\[(?:Imagem\vert{}Arquivo)[^\]]*\]/gi, ' ')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .trim();
+
+  const stopWords = new Set([
+    'boa', 'noite', 'bom', 'dia', 'tarde', 'ola', 'olá', 'oi', 'ei', 'eai',
+    'tudo', 'bem', 'beleza', 'salve', 'me', 'de', 'da', 'do', 'das', 'dos',
+    'pra', 'para', 'por', 'com', 'sem', 'que', 'qual', 'quais', 'quem', 'onde',
+    'como', 'quando', 'um', 'uma', 'uns', 'umas', 'o', 'a', 'os', 'as', 'em',
+    'no', 'na', 'nos', 'nas', 'ao', 'aos', 'à', 'às', 'eu', 'voce', 'você',
+    'ele', 'ela', 'isso', 'isto', 'aquilo', 'esse', 'essa', 'este', 'esta',
+    'envie', 'mande', 'fale', 'diga', 'quero', 'preciso', 'pode', 'consegue',
+    'sobre', 'favor', 'ajuda', 'ajude', 'fazer', 'faz', 'gere', 'gerar', 'crie'
+  ]);
+
+  const extractKeywords = (text: string) =>
+    text
+      .split(/\s+/)
+      .map((w) => w.trim())
+      .filter((w) => w.length > 2 && !stopWords.has(w.toLowerCase()));
+
+  let keywords = extractKeywords(cleanedUser);
+
+  if (keywords.length === 0) {
+    const cleanedReply = assistantReply
+      .replace(/https?:\/\/\S+/gi, ' ')
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .trim();
+    keywords = extractKeywords(cleanedReply);
+  }
+
+  if (keywords.length === 0) {
+    return 'Bate-papo geral';
+  }
+
+  const unique: string[] = [];
+  for (const w of keywords) {
+    if (!unique.some((u) => u.toLowerCase() === w.toLowerCase())) {
+      unique.push(w);
+    }
+    if (unique.length >= 3) break;
+  }
+
+  return unique
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(' ');
+}
+
+/* ------------------------------------------------------------------ */
 /* PROMPT                                                              */
 /* ------------------------------------------------------------------ */
 const PERSONA = `Você é o NemoAI. Escreve em português do Brasil, informal, direto, sem frescura.
@@ -161,7 +216,6 @@ function buildEffectiveSearchQuery(
   const currentYear = String(new Date().getFullYear());
   let baseQuery = query;
 
-  // Se o usuário pediu "link das lojas" após falar de um produto na conversa anterior, puxa o assunto anterior
   if (
     /\b(link|links|loja|lojas|comprar|onde)\b/i.test(query) &&
     query.split(/\s+/).length <= 8
@@ -426,11 +480,12 @@ export async function POST(req: NextRequest) {
       : null;
 
     if (!currentConvId && isUuid(userId) && sb) {
+      const initialTopic = buildTopicTitle(cleanMessage, '');
       const { data: newConv, error: convErr } = await sb
         .from('conversations')
         .insert({
           user_id: userId,
-          title: cleanMessage.slice(0, 60) || 'Nova conversa',
+          title: initialTopic,
         })
         .select('id')
         .single();
@@ -482,6 +537,7 @@ export async function POST(req: NextRequest) {
       const imageUrl = `${origin}/api/image?p=${encoded}&seed=${seed}`;
       const downloadUrl = `${imageUrl}&dl=1`;
       const reply = `Imagem gerada: ${rawPrompt}`;
+      const topicTitle = buildTopicTitle(`Imagem ${rawPrompt}`, reply);
 
       if (currentConvId && sb) {
         await sb.from('messages').insert({
@@ -490,10 +546,15 @@ export async function POST(req: NextRequest) {
           content: `${reply}\n\n![imagem](${imageUrl})`,
           model: 'pollinations',
         });
+        await sb
+          .from('conversations')
+          .update({ title: topicTitle })
+          .eq('id', currentConvId);
       }
 
       return NextResponse.json({
         reply,
+        topicTitle,
         imageUrl,
         downloadUrl,
         conversationId: currentConvId,
@@ -610,6 +671,8 @@ export async function POST(req: NextRequest) {
       completion.choices[0]?.message?.content?.trim() ||
       'Não saiu nada agora. Manda de novo.';
 
+    const topicTitle = buildTopicTitle(cleanMessage, reply);
+
     if (currentConvId && sb) {
       await sb.from('messages').insert({
         conversation_id: currentConvId,
@@ -617,10 +680,15 @@ export async function POST(req: NextRequest) {
         content: reply,
         model: selectedChatModel,
       });
+      await sb
+        .from('conversations')
+        .update({ title: topicTitle })
+        .eq('id', currentConvId);
     }
 
     return NextResponse.json({
       reply,
+      topicTitle,
       conversationId: currentConvId,
       modelUsed: selectedChatModel,
       usedSearch: live.usedSearch,
