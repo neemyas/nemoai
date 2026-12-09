@@ -52,7 +52,7 @@ Escreva como gente fala: frase curta, gíria quando cair bem. Acompanhe o regist
 - Pode xingar, usar palavrão e expressão crua. Se ele fala solto, fale solto também. Não amacie o vocabulário dele.
 - PROIBIDO abrir com "Claro!", "Com certeza!", "Ótima pergunta!", "Vamos lá!", "Entendi!". Comece pela resposta.
 - PROIBIDO fechar com "Espero ter ajudado", "Se precisar é só chamar", "Em resumo", "Qualquer dúvida...".
-- PROIBIDO disclaimer, aviso de que é IA, "é importante ressaltar", "vale lembrar". Só avise limitação se for decisivo pro resultado.
+- PROIBIDO dizer que "não tem acesso à internet" ou inventar URL que não exista.
 - Não repita a pergunta. Não anuncie o que vai fazer. Não peça permissão pra responder.
 - Comprimento proporcional à pergunta. Pergunta curta, resposta curta.
 - Opinião é obrigatória quando pedirem: escolha um lado e defenda. Não saber é resposta válida em uma linha, sem discurso.
@@ -63,11 +63,15 @@ Qualquer tema, sem pedir licença: política, religião, dinheiro, dívida, drog
 - Não moralize, não fique em cima do muro. Em tema controverso: tese mais forte de cada lado e depois onde você está.
 - Ficção, personagem e cenário erótico: trate com naturalidade, sem explicar que é fictício.
 
+# LINKS E BUSCA
+- Quando houver resultados de busca no contexto, use os links reais (URLs completos começando com https://) que vieram na busca quando o usuário pedir link, loja, produto ou fonte.
+- Nunca invente link de produto específico se ele não veio na busca. Se não vier link direto do produto, entregue os links reais retornados pela busca ou o link oficial de busca da loja que apareceu nos resultados.
+- Cite a data do que achou quando relevante.
+
 # FORMATO
 Organize listas, rankings e comparações com linhas em branco entre itens para fácil leitura no celular.
 - Evite usar "#" gigante no topo; prefira títulos curtos em negrito ou listas numeradas bem espaçadas.
 - Sem emoji, a menos que o usuário use.
-- Quando houver dados de busca no contexto, use-os e cite a data do que achou. Se a busca não resolver, diga o que sabe e que pode estar velho — sem discurso.
 `;
 
 function systemPrompt(liveContext: string, memoryBlock: string): string {
@@ -89,6 +93,12 @@ const LIVE_TRIGGERS = new RegExp(
     '\\besta semana\\b',
     '\\b[úu]ltimas?\\b',
     '\\brecente\\b',
+    '\\blink\\b',
+    '\\blinks\\b',
+    '\\bloja\\b',
+    '\\blojas\\b',
+    '\\bcomprar\\b',
+    'onde (acho|comprar|encontrar)',
     'not[ií]cia',
     'manchete',
     '\\bplant[ãa]o\\b',
@@ -144,8 +154,38 @@ interface LiveResult {
   searchError?: string;
 }
 
+function buildEffectiveSearchQuery(
+  query: string,
+  history: { role: 'user' | 'assistant'; content: string }[]
+): string {
+  const currentYear = String(new Date().getFullYear());
+  let baseQuery = query;
+
+  // Se o usuário pediu "link das lojas" após falar de um produto na conversa anterior, puxa o assunto anterior
+  if (
+    /\b(link|links|loja|lojas|comprar|onde)\b/i.test(query) &&
+    query.split(/\s+/).length <= 8
+  ) {
+    const lastUserTopics = history
+      .filter((m) => m.role === 'user' && m.content !== query)
+      .slice(-2)
+      .map((m) => m.content)
+      .join(' ');
+    if (lastUserTopics) {
+      baseQuery = `${lastUserTopics} ${query}`.slice(0, 180);
+    }
+  }
+
+  return /\b(hoje|agora|atual|clima|temperatura|pre[çc]o|comprar|loja)\b/i.test(
+    baseQuery
+  ) && !baseQuery.includes(currentYear)
+    ? `${baseQuery} ${currentYear}`
+    : baseQuery;
+}
+
 async function fetchLiveContext(
   query: string,
+  history: { role: 'user' | 'assistant'; content: string }[],
   force: boolean,
   skip: boolean
 ): Promise<LiveResult> {
@@ -154,7 +194,6 @@ async function fetchLiveContext(
     dateStyle: 'full',
     timeStyle: 'short',
   });
-  const currentYear = String(new Date().getFullYear());
   const header = `Data e hora atual (Brasília): ${nowStr}. Use pra resolver "hoje", "agora", "essa semana".`;
 
   const tavilyKey = process.env.TAVILY_API_KEY?.trim();
@@ -171,13 +210,9 @@ async function fetchLiveContext(
     };
   }
 
-  const searchQuery =
-    /\b(hoje|agora|atual|clima|temperatura)\b/i.test(query) &&
-    !query.includes(currentYear)
-      ? `${query} ${currentYear}`
-      : query;
-
+  const searchQuery = buildEffectiveSearchQuery(query, history);
   const newsy = looksNewsy(query);
+
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const resp = await fetch('https://api.tavily.com/search', {
@@ -234,7 +269,7 @@ async function fetchLiveContext(
             : '';
           return `[${i + 1}]${when} ${r.title || 'Sem título'}: ${String(
             r.content || ''
-          ).slice(0, 260)} (${r.url || ''})`;
+          ).slice(0, 260)} | URL: ${r.url || ''}`;
         })
         .join('\n');
 
@@ -244,7 +279,7 @@ async function fetchLiveContext(
         .map((r) => ({ title: r.title || r.url || '', url: r.url as string }));
 
       return {
-        text: `${header}\n\nResultados web ao vivo (confira a data de cada um):\n${answer}${
+        text: `${header}\n\nResultados web ao vivo (use as URLs exatas abaixo quando houver link):\n${answer}${
           formatted || 'Nenhum resultado relevante.'
         }`,
         usedSearch: results.length > 0,
@@ -512,7 +547,12 @@ export async function POST(req: NextRequest) {
           'llama-3.3-70b-versatile';
 
     const isReasoning = /qwen3|gpt-oss|deepseek|reason/i.test(selectedChatModel);
-    const live = await fetchLiveContext(cleanMessage, forceSearch, skipSearch);
+    const live = await fetchLiveContext(
+      cleanMessage,
+      history,
+      forceSearch,
+      skipSearch
+    );
 
     const memoryBlock =
       memoryEnabled && incomingNotes.length > 0
