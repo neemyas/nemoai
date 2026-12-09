@@ -24,6 +24,7 @@ import {
   Download,
   Mic,
   Square,
+  Video,
 } from 'lucide-react';
 
 type UserAccount = {
@@ -40,6 +41,8 @@ type Message = {
   content: string;
   imageSrc?: string;
   downloadUrl?: string;
+  videoSrc?: string;
+  videoDownloadUrl?: string;
   attachmentName?: string;
 };
 
@@ -275,6 +278,7 @@ const QUICK_MODES = [
   { id: 'Rotina', label: 'Rotina', icon: Calendar },
   { id: 'Estudos', label: 'Estudos', icon: BookOpen },
   { id: 'Imagem', label: 'Imagem', icon: ImagePlus },
+  { id: 'Vídeo', label: 'Vídeo', icon: Video },
 ];
 
 export default function NemoAIPage() {
@@ -637,7 +641,10 @@ export default function NemoAIPage() {
     setSidebarOpen(false);
   }
 
-  async function transcribeAudioBlob(blob: Blob, filename: string): Promise<string> {
+  async function transcribeAudioBlob(
+    blob: Blob,
+    filename: string
+  ): Promise<string> {
     const formData = new FormData();
     formData.append('file', blob, filename);
 
@@ -927,6 +934,7 @@ export default function NemoAIPage() {
       attachmentName?: string;
       filePayload?: AttachedFile | null;
       wantsImageGen?: boolean;
+      wantsVideoGen?: boolean;
     }
   ) {
     if (!currentUser) return;
@@ -978,6 +986,8 @@ export default function NemoAIPage() {
       let replyText = '';
       let generatedImageSrc: string | undefined;
       let generatedDownloadUrl: string | undefined;
+      let generatedVideoSrc: string | undefined;
+      let generatedVideoDownloadUrl: string | undefined;
       let returnedConvId: string | undefined;
       let returnedTopicTitle: string | undefined;
 
@@ -994,7 +1004,11 @@ export default function NemoAIPage() {
           userId: currentUser.id,
           userEmail: currentUser.email,
           model,
-          mode,
+          mode: options?.wantsVideoGen
+            ? 'Vídeo'
+            : options?.wantsImageGen
+              ? 'Imagem'
+              : mode,
           generateImage: Boolean(options?.wantsImageGen),
           imageDataUrl: options?.imageSrc,
           memoryEnabled: memoryActive,
@@ -1023,6 +1037,14 @@ export default function NemoAIPage() {
       generatedDownloadUrl =
         typeof data?.downloadUrl === 'string' ? data.downloadUrl : undefined;
 
+      generatedVideoSrc =
+        typeof data?.videoUrl === 'string' ? data.videoUrl : undefined;
+
+      generatedVideoDownloadUrl =
+        typeof data?.videoDownloadUrl === 'string'
+          ? data.videoDownloadUrl
+          : undefined;
+
       if (typeof data?.topicTitle === 'string' && data.topicTitle.trim()) {
         returnedTopicTitle = data.topicTitle.trim();
       }
@@ -1032,7 +1054,11 @@ export default function NemoAIPage() {
         data?.response ||
         data?.message ||
         data?.content ||
-        (generatedImageSrc ? 'Imagem gerada:' : data?.error) ||
+        (generatedVideoSrc
+          ? 'Vídeo pronto:'
+          : generatedImageSrc
+            ? 'Imagem gerada:'
+            : data?.error) ||
         'Sem resposta.';
 
       const cleanReply = String(rawReply).includes(
@@ -1053,6 +1079,8 @@ export default function NemoAIPage() {
           content: replyText,
           imageSrc: generatedImageSrc,
           downloadUrl: generatedDownloadUrl,
+          videoSrc: generatedVideoSrc,
+          videoDownloadUrl: generatedVideoDownloadUrl,
         },
       ];
 
@@ -1106,9 +1134,10 @@ export default function NemoAIPage() {
       return;
 
     const currentFile = attachedFile;
+    const activeMode = mode;
     setInput('');
     setAttachedFile(null);
-    if (mode === 'Imagem') {
+    if (mode === 'Imagem' || mode === 'Vídeo') {
       setMode('Padrão');
     }
 
@@ -1143,10 +1172,11 @@ export default function NemoAIPage() {
       currentFile && currentFile.type.startsWith('image/')
     );
     const wantsImageGen =
-      mode === 'Imagem' ||
+      activeMode === 'Imagem' ||
       /^\/?(imagem|gerar imagem|crie uma imagem|gera uma imagem)\b/i.test(
         rawText
       );
+    const wantsVideoGen = activeMode === 'Vídeo';
 
     let combinedMessage = rawText;
 
@@ -1181,6 +1211,7 @@ export default function NemoAIPage() {
       attachmentName: currentFile?.name,
       filePayload: currentFile,
       wantsImageGen,
+      wantsVideoGen,
     });
   }
 
@@ -1546,6 +1577,27 @@ export default function NemoAIPage() {
                         )}
                       </div>
                     )}
+
+                    {msg.videoSrc && (
+                      <div className="space-y-2">
+                        <video
+                          src={msg.videoSrc}
+                          controls
+                          playsInline
+                          preload="metadata"
+                          className="max-h-72 w-full rounded-xl bg-black"
+                        />
+                        <a
+                          href={msg.videoDownloadUrl || `${msg.videoSrc}&dl=1`}
+                          download="nemoai-video.mp4"
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-100 transition"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Baixar vídeo</span>
+                        </a>
+                      </div>
+                    )}
+
                     {textToShow &&
                       (msg.role === 'assistant' ? (
                         <FormattedAssistantText text={textToShow} />
@@ -1560,7 +1612,9 @@ export default function NemoAIPage() {
             {(loading || transcribing) && (
               <div className="flex justify-start">
                 <div className="rounded-2xl bg-zinc-900 border border-zinc-800 px-3.5 py-2 text-xs text-zinc-400">
-                  {transcribing ? 'Ouvindo e transcrevendo áudio...' : 'Pensando...'}
+                  {transcribing
+                    ? 'Ouvindo e transcrevendo áudio...'
+                    : 'Pensando...'}
                 </div>
               </div>
             )}
@@ -1658,7 +1712,9 @@ export default function NemoAIPage() {
                   ? 'Gravando áudio... toque no quadrado para enviar'
                   : mode === 'Imagem'
                     ? 'Descreva a imagem que deseja gerar...'
-                    : 'Digite ou grave um áudio para o NemoAI...'
+                    : mode === 'Vídeo'
+                      ? 'Digite o tema do vídeo que você quer...'
+                      : 'Digite ou grave um áudio para o NemoAI...'
               }
               className="flex-1 min-w-0 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-emerald-400"
             />
