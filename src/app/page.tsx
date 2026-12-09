@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import { createClient } from '@supabase/supabase-js';
 import {
   Plus,
   MessageSquare,
@@ -28,6 +29,7 @@ type UserAccount = {
   name: string;
   email: string;
   password: string;
+  provider?: 'local' | 'google';
 };
 
 type Message = {
@@ -48,8 +50,17 @@ type Conversation = {
   messages?: Message[];
 };
 
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
+
+function getSupabaseBrowserClient() {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
+  return createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+}
+
 const STORAGE_ACCOUNTS_KEY = 'nemoai_accounts_v2';
 const STORAGE_SESSION_KEY = 'nemoai_logged_user_id_v2';
+const STORAGE_GOOGLE_USER_KEY = 'nemoai_google_user_v2';
 const STORAGE_MEMORY_KEY = 'nemoai_memory_indefinite_v2';
 
 function getConvStorageKey(userId: string) {
@@ -69,6 +80,34 @@ function isUuid(value: string | null | undefined): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
     value
   );
+}
+
+function inferQuickTopicTitle(text: string): string {
+  const cleaned = text
+    .replace(/\[(?:Imagem|Arquivo)[^\]]*\]/gi, ' ')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .trim();
+
+  const stopWords = new Set([
+    'boa', 'noite', 'bom', 'dia', 'tarde', 'ola', 'olá', 'oi', 'ei', 'eai',
+    'tudo', 'bem', 'beleza', 'salve', 'me', 'de', 'da', 'do', 'das', 'dos',
+    'pra', 'para', 'por', 'com', 'sem', 'que', 'qual', 'quais', 'quem', 'onde',
+    'como', 'quando', 'um', 'uma', 'uns', 'umas', 'o', 'a', 'os', 'as', 'em',
+    'no', 'na', 'nos', 'nas', 'ao', 'aos', 'eu', 'voce', 'você', 'envie',
+    'mande', 'fale', 'diga', 'quero', 'preciso', 'pode', 'consegue', 'sobre'
+  ]);
+
+  const words = cleaned
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length > 2 && !stopWords.has(w.toLowerCase()));
+
+  if (words.length === 0) return 'Bate-papo geral';
+  return words
+    .slice(0, 3)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(' ');
 }
 
 function extractMarkdownImage(content: string): {
@@ -129,14 +168,18 @@ function renderInlineFormatting(text: string): React.ReactNode[] {
   return parts.map((part, idx) => {
     if (!part) return null;
 
-    const mdLinkMatch = part.match(/^\[([^\]]+)\]\(((?:https?:\/\/)[^\s)]+)\)$/);
+    const mdLinkMatch = part.match(
+      /^\[([^\]]+)\]\(((?:https?:\/\/)[^\s)]+)\)$/
+    );
     if (mdLinkMatch) {
       return renderLinkNode(mdLinkMatch[2], mdLinkMatch[1], idx);
     }
 
     if (/^https?:\/\//i.test(part)) {
       const trailingPunct = part.match(/[.,;!?]+$/)?.[0] || '';
-      const cleanUrl = trailingPunct ? part.slice(0, -trailingPunct.length) : part;
+      const cleanUrl = trailingPunct
+        ? part.slice(0, -trailingPunct.length)
+        : part;
       return (
         <React.Fragment key={idx}>
           {renderLinkNode(cleanUrl, cleanUrl, `${idx}-a`)}
@@ -241,6 +284,7 @@ export default function NemoAIPage() {
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [authError, setAuthError] = useState('');
+  const [googleLoading, setGoogleLoading] = useState(false);
 
   const [memoryActive, setMemoryActive] = useState<boolean>(true);
   const [memoryNotes, setMemoryNotes] = useState<string[]>([]);
@@ -261,36 +305,119 @@ export default function NemoAIPage() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    try {
-      const savedMem = window.localStorage.getItem(STORAGE_MEMORY_KEY);
-      if (savedMem === '0') {
-        setMemoryActive(false);
-      }
+    let isMounted = true;
+    const sbAuth = getSupabaseBrowserClient();
 
-      const rawAccounts = window.localStorage.getItem(STORAGE_ACCOUNTS_KEY);
-      const parsedAccounts: UserAccount[] = rawAccounts
-        ? JSON.parse(rawAccounts)
-        : [];
-      const validAccounts = Array.isArray(parsedAccounts) ? parsedAccounts : [];
-      setAccounts(validAccounts);
+    async function initAuth() {
+      try {
+        const savedMem = window.localStorage.getItem(STORAGE_MEMORY_KEY);
+        if (savedMem === '0' && isMounted) {
+          setMemoryActive(false);
+        }
 
-      const savedSessionId = window.localStorage.getItem(STORAGE_SESSION_KEY);
-      if (savedSessionId) {
-        const found = validAccounts.find((u) => u.id === savedSessionId);
-        if (found) {
-          setCurrentUser(found);
-        } else {
+        const rawAccounts = window.localStorage.getItem(STORAGE_ACCOUNTS_KEY);
+        const parsedAccounts: UserAccount[] = rawAccounts
+          ? JSON.parse(rawAccounts)
+          : [];
+        const validAccounts = Array.isArray(parsedAccounts)
+          ? parsedAccounts
+          : [];
+        if (isMounted) setAccounts(validAccounts);
+
+        if (sbAuth) {
+          const { data } = await sbAuth.auth.getSession();
+          const sbUser = data?.session?.user;
+          if (sbUser && isMounted) {
+            const googleAccount: UserAccount = {
+              id: sbUser.id,
+              name:
+                sbUser.user_metadata?.full_name ||
+                sbUser.user_metadata?.name ||
+                sbUser.email?.split('@')[0] ||
+                'Usuário Google',
+              email: sbUser.email || '',
+              password: '',
+              provider: 'google',
+            };
+            try {
+              window.localStorage.setItem(
+                STORAGE_GOOGLE_USER_KEY,
+                JSON.stringify(googleAccount)
+              );
+              window.localStorage.setItem(STORAGE_SESSION_KEY, googleAccount.id);
+            } catch {}
+            setCurrentUser(googleAccount);
+            setAuthReady(true);
+            return;
+          }
+        }
+
+        const rawGoogleUser = window.localStorage.getItem(STORAGE_GOOGLE_USER_KEY);
+        const savedSessionId = window.localStorage.getItem(STORAGE_SESSION_KEY);
+
+        if (rawGoogleUser && savedSessionId) {
+          try {
+            const parsedGoogle: UserAccount = JSON.parse(rawGoogleUser);
+            if (parsedGoogle?.id === savedSessionId && isMounted) {
+              setCurrentUser(parsedGoogle);
+              setAuthReady(true);
+              return;
+            }
+          } catch {}
+        }
+
+        if (savedSessionId && isMounted) {
+          const found = validAccounts.find((u) => u.id === savedSessionId);
+          if (found) {
+            setCurrentUser(found);
+          } else {
+            setAuthMode(validAccounts.length > 0 ? 'login' : 'register');
+          }
+        } else if (isMounted) {
           setAuthMode(validAccounts.length > 0 ? 'login' : 'register');
         }
-      } else {
-        setAuthMode(validAccounts.length > 0 ? 'login' : 'register');
+      } catch {
+        if (isMounted) {
+          setAccounts([]);
+          setAuthMode('register');
+        }
+      } finally {
+        if (isMounted) setAuthReady(true);
       }
-    } catch {
-      setAccounts([]);
-      setAuthMode('register');
-    } finally {
-      setAuthReady(true);
     }
+
+    initAuth();
+
+    const authSub = sbAuth?.auth.onAuthStateChange((_event, session) => {
+      const sbUser = session?.user;
+      if (sbUser && isMounted) {
+        const googleAccount: UserAccount = {
+          id: sbUser.id,
+          name:
+            sbUser.user_metadata?.full_name ||
+            sbUser.user_metadata?.name ||
+            sbUser.email?.split('@')[0] ||
+            'Usuário Google',
+          email: sbUser.email || '',
+          password: '',
+          provider: 'google',
+        };
+        try {
+          window.localStorage.setItem(
+            STORAGE_GOOGLE_USER_KEY,
+            JSON.stringify(googleAccount)
+          );
+          window.localStorage.setItem(STORAGE_SESSION_KEY, googleAccount.id);
+        } catch {}
+        setCurrentUser(googleAccount);
+        setAuthReady(true);
+      }
+    });
+
+    return () => {
+      isMounted = false;
+      authSub?.data?.subscription?.unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
@@ -398,6 +525,34 @@ export default function NemoAIPage() {
     } catch {}
   }
 
+  async function handleGoogleLogin() {
+    setAuthError('');
+    const sbAuth = getSupabaseBrowserClient();
+    if (!sbAuth) {
+      setAuthError(
+        'Configure NEXT_PUBLIC_SUPABASE_URL e NEXT_PUBLIC_SUPABASE_ANON_KEY na Vercel para usar login Google.'
+      );
+      return;
+    }
+
+    setGoogleLoading(true);
+    try {
+      const { error } = await sbAuth.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: `${window.location.origin}/`,
+        },
+      });
+      if (error) {
+        setAuthError(error.message || 'Falha ao iniciar login com Google.');
+        setGoogleLoading(false);
+      }
+    } catch {
+      setAuthError('Não foi possível conectar com o Google agora.');
+      setGoogleLoading(false);
+    }
+  }
+
   function handleAuthSubmit(e: React.FormEvent) {
     e.preventDefault();
     setAuthError('');
@@ -428,6 +583,7 @@ export default function NemoAIPage() {
         name: displayName,
         email: cleanEmail,
         password: cleanPass,
+        provider: 'local',
       };
 
       persistAccounts([...accounts, newAccount]);
@@ -457,9 +613,14 @@ export default function NemoAIPage() {
     setPasswordInput('');
   }
 
-  function handleLogout() {
+  async function handleLogout() {
     try {
+      const sbAuth = getSupabaseBrowserClient();
+      if (sbAuth) {
+        await sbAuth.auth.signOut();
+      }
       window.localStorage.removeItem(STORAGE_SESSION_KEY);
+      window.localStorage.removeItem(STORAGE_GOOGLE_USER_KEY);
     } catch {}
     setCurrentUser(null);
     setAuthMode('login');
@@ -704,15 +865,17 @@ export default function NemoAIPage() {
     const localConvId = isUuid(currentConvId)
       ? currentConvId!
       : currentConvId || `conv_${Date.now()}`;
-    const titlePreview = (rawText || currentFile?.name || 'Conversa').slice(
-      0,
-      36
+    const existingConv = conversations.find((c) => c.id === localConvId);
+    const initialTopic = inferQuickTopicTitle(
+      rawText || currentFile?.name || 'Conversa'
     );
 
     const draftConv: Conversation = {
       id: localConvId,
       title:
-        conversations.find((c) => c.id === localConvId)?.title || titlePreview,
+        existingConv && existingConv.title !== 'Bate-papo geral'
+          ? existingConv.title
+          : initialTopic,
       userId: currentUser.id,
       updatedAt: Date.now(),
       messages: nextMessages,
@@ -744,6 +907,7 @@ export default function NemoAIPage() {
       let generatedImageSrc: string | undefined;
       let generatedDownloadUrl: string | undefined;
       let returnedConvId: string | undefined;
+      let returnedTopicTitle: string | undefined;
 
       const res = await fetch('/api/chat', {
         method: 'POST',
@@ -787,6 +951,10 @@ export default function NemoAIPage() {
       generatedDownloadUrl =
         typeof data?.downloadUrl === 'string' ? data.downloadUrl : undefined;
 
+      if (typeof data?.topicTitle === 'string' && data.topicTitle.trim()) {
+        returnedTopicTitle = data.topicTitle.trim();
+      }
+
       const rawReply =
         data?.reply ||
         data?.response ||
@@ -821,17 +989,21 @@ export default function NemoAIPage() {
       const finalConvId = returnedConvId || localConvId;
       setCurrentConvId(finalConvId);
 
-      const finalConvs = updatedConvsBeforeReply.map((c) =>
-        c.id === localConvId
-          ? {
-              ...c,
-              id: finalConvId,
-              userId: currentUser.id,
-              updatedAt: Date.now(),
-              messages: finalMessages,
-            }
-          : c
-      );
+      const finalConvs = updatedConvsBeforeReply.map((c) => {
+        if (c.id !== localConvId) return c;
+        const resolvedTitle =
+          returnedTopicTitle && returnedTopicTitle !== 'Bate-papo geral'
+            ? returnedTopicTitle
+            : c.title;
+        return {
+          ...c,
+          id: finalConvId,
+          title: resolvedTitle,
+          userId: currentUser.id,
+          updatedAt: Date.now(),
+          messages: finalMessages,
+        };
+      });
       persistConversations(currentUser.id, finalConvs);
 
       if (memoryActive) {
@@ -881,9 +1053,44 @@ export default function NemoAIPage() {
 
           <p className="text-xs text-zinc-400">
             {authMode === 'register'
-              ? 'Cadastre seu e-mail e senha no primeiro uso. Você ficará conectado neste aparelho.'
-              : 'Entre com seu e-mail e senha para acessar suas conversas e memória.'}
+              ? 'Entre com sua conta Google ou cadastre seu e-mail e senha.'
+              : 'Entre com sua conta Google ou use seu e-mail e senha.'}
           </p>
+
+          <button
+            type="button"
+            onClick={handleGoogleLogin}
+            disabled={googleLoading}
+            className="w-full flex items-center justify-center gap-2.5 rounded-lg border border-zinc-700 bg-zinc-950 hover:bg-zinc-800 text-zinc-100 py-2.5 text-sm font-medium transition disabled:opacity-50"
+          >
+            <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
+              <path
+                fill="#4285F4"
+                d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+              />
+              <path
+                fill="#34A853"
+                d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+              />
+              <path
+                fill="#FBBC05"
+                d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+              />
+              <path
+                fill="#EA4335"
+                d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+              />
+            </svg>
+            <span>
+              {googleLoading ? 'Conectando ao Google...' : 'Continuar com Google'}
+            </span>
+          </button>
+
+          <div className="flex items-center gap-2 text-[11px] text-zinc-500">
+            <div className="h-px flex-1 bg-zinc-800" />
+            <span>ou com e-mail</span>
+            <div className="h-px flex-1 bg-zinc-800" />
+          </div>
 
           {authMode === 'register' && (
             <div className="relative">
@@ -906,7 +1113,6 @@ export default function NemoAIPage() {
               onChange={(e) => setEmailInput(e.target.value)}
               placeholder="seu@email.com"
               className="w-full rounded-lg border border-zinc-700 bg-zinc-950 pl-9 pr-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-400"
-              autoFocus
             />
           </div>
 
@@ -1030,7 +1236,7 @@ export default function NemoAIPage() {
             >
               <div className="flex items-center gap-2 min-w-0">
                 <MessageSquare className="w-4 h-4 shrink-0" />
-                <span className="truncate">{conv.title || 'Conversa'}</span>
+                <span className="truncate">{conv.title || 'Bate-papo geral'}</span>
               </div>
               <button
                 type="button"
@@ -1145,149 +1351,4 @@ export default function NemoAIPage() {
               const textToShow =
                 msg.role === 'assistant' ? parsed.cleanText : msg.content;
               const isGeneratedAssistantImage =
-                msg.role === 'assistant' && Boolean(resolvedImage);
-
-              return (
-                <div
-                  key={msg.id || idx}
-                  className={`flex ${
-                    msg.role === 'user' ? 'justify-end' : 'justify-start'
-                  }`}
-                >
-                  <div
-                    className={`max-w-[88%] sm:max-w-[75%] rounded-2xl px-3.5 py-2.5 text-sm break-words space-y-2 ${
-                      msg.role === 'user'
-                        ? 'bg-emerald-500 text-zinc-950 font-medium whitespace-pre-wrap'
-                        : 'bg-zinc-900 text-zinc-100 border border-zinc-800'
-                    }`}
-                  >
-                    {resolvedImage && (
-                      <div className="space-y-2">
-                        <img
-                          src={resolvedImage}
-                          alt={msg.attachmentName || 'Imagem'}
-                          className="max-h-72 w-auto rounded-xl object-contain"
-                        />
-                        {isGeneratedAssistantImage && (
-                          <a
-                            href={buildDownloadHref(
-                              resolvedImage,
-                              msg.downloadUrl
-                            )}
-                            download="nemoai-imagem.jpg"
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-100 transition"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Baixar imagem</span>
-                          </a>
-                        )}
-                      </div>
-                    )}
-                    {textToShow &&
-                      (msg.role === 'assistant' ? (
-                        <FormattedAssistantText text={textToShow} />
-                      ) : (
-                        <div>{textToShow}</div>
-                      ))}
-                  </div>
-                </div>
-              );
-            })}
-
-            {loading && (
-              <div className="flex justify-start">
-                <div className="rounded-2xl bg-zinc-900 border border-zinc-800 px-3.5 py-2 text-xs text-zinc-400">
-                  Pensando...
-                </div>
-              </div>
-            )}
-
-            <div ref={messagesEndRef} />
-          </div>
-        </main>
-
-        <div className="shrink-0 border-t border-zinc-800 bg-zinc-950 px-3 sm:px-4 py-2.5 space-y-2">
-          {attachedFile && (
-            <div className="max-w-3xl mx-auto flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200">
-              <div className="flex items-center gap-2 min-w-0">
-                <Paperclip className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span className="truncate">{attachedFile.name}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAttachedFile(null)}
-                aria-label="Remover arquivo anexado"
-                className="p-0.5 text-zinc-400 hover:text-zinc-100 shrink-0"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          <div className="max-w-3xl mx-auto flex items-center gap-2 overflow-x-auto pb-0.5">
-            {QUICK_MODES.map((item) => {
-              const Icon = item.icon;
-              const active = mode === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setMode(active ? 'Padrão' : item.id)}
-                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition shrink-0 ${
-                    active
-                      ? 'bg-emerald-500 text-zinc-950'
-                      : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800 border border-zinc-800'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <form
-            onSubmit={handleSend}
-            className="max-w-3xl mx-auto flex items-center gap-2"
-          >
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*,.txt,.md,.json,.csv,.js,.jsx,.ts,.tsx,.py,.html,.css,.sql,.xml,.yaml,.yml,.log,.pdf"
-              onChange={handleFileChange}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              title="Enviar imagem ou arquivo"
-              aria-label="Enviar imagem ou arquivo"
-              className="shrink-0 rounded-xl border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 p-2.5 transition"
-            >
-              <Paperclip className="w-4 h-4" />
-            </button>
-            <input
-              type="text"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder={
-                mode === 'Imagem'
-                  ? 'Descreva a imagem que deseja gerar...'
-                  : 'Digite sua mensagem para o NemoAI...'
-              }
-              className="flex-1 min-w-0 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-emerald-400"
-            />
-            <button
-              type="submit"
-              disabled={loading || (!input.trim() && !attachedFile)}
-              className="shrink-0 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 p-2.5 transition disabled:opacity-40"
-              aria-label="Enviar mensagem"
-            >
-              <Send className="w-4 h-4" />
-            </button>
-          </form>
-        </div>
-      </div>
-    </div>
-  );
-}
+                msg.role === 'assistant
