@@ -13,6 +13,11 @@ interface ChatMessageItem {
       }>;
 }
 
+interface RawClientMessage {
+  role?: unknown;
+  content?: unknown;
+}
+
 const groq = new Groq({
   apiKey: process.env.GROQ_API_KEY || '',
 });
@@ -348,21 +353,25 @@ export async function POST(req: NextRequest) {
           .slice(-20)
       : [];
 
+    const rawMessages: unknown[] = Array.isArray(body?.messages)
+      ? body.messages
+      : [];
+
     const clientMessages: { role: 'user' | 'assistant'; content: string }[] =
-      Array.isArray(body?.messages)
-        ? body.messages
-            .filter(
-              (m: unknown): m is { role?: unknown; content?: unknown } =>
-                typeof m === 'object' && m !== null
-            )
-            .map((m) => ({
-              role: (m.role === 'assistant' ? 'assistant' : 'user') as
-                | 'user'
-                | 'assistant',
-              content: typeof m.content === 'string' ? m.content.trim() : '',
-            }))
-            .filter((m) => Boolean(m.content))
-        : [];
+      rawMessages
+        .filter(
+          (item: unknown): item is RawClientMessage =>
+            typeof item === 'object' && item !== null
+        )
+        .map((item: RawClientMessage) => ({
+          role: (item.role === 'assistant' ? 'assistant' : 'user') as
+            | 'user'
+            | 'assistant',
+          content: typeof item.content === 'string' ? item.content.trim() : '',
+        }))
+        .filter((msg: { role: 'user' | 'assistant'; content: string }) =>
+          Boolean(msg.content)
+        );
 
     const forceSearch =
       Boolean(body?.forceSearch) || /^\/(buscar|search)\b/i.test(rawMessage);
