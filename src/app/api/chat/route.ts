@@ -42,12 +42,9 @@ function isUuid(value: string | null | undefined): boolean {
   );
 }
 
-/* ------------------------------------------------------------------ */
-/* TEMA CURTO DA CONVERSA                                              */
-/* ------------------------------------------------------------------ */
 function buildTopicTitle(userMsg: string, assistantReply: string): string {
   const cleanedUser = userMsg
-    .replace(/\[(?:Imagem\vert{}Arquivo)[^\]]*\]/gi, ' ')
+    .replace(/\[(?:Imagem|Arquivo)[^\]]*\]/gi, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
@@ -61,7 +58,8 @@ function buildTopicTitle(userMsg: string, assistantReply: string): string {
     'no', 'na', 'nos', 'nas', 'ao', 'aos', 'à', 'às', 'eu', 'voce', 'você',
     'ele', 'ela', 'isso', 'isto', 'aquilo', 'esse', 'essa', 'este', 'esta',
     'envie', 'mande', 'fale', 'diga', 'quero', 'preciso', 'pode', 'consegue',
-    'sobre', 'favor', 'ajuda', 'ajude', 'fazer', 'faz', 'gere', 'gerar', 'crie'
+    'sobre', 'favor', 'ajuda', 'ajude', 'fazer', 'faz', 'gere', 'gerar', 'crie',
+    'gostaria', 'saber', 'agora'
   ]);
 
   const extractKeywords = (text: string) =>
@@ -80,9 +78,7 @@ function buildTopicTitle(userMsg: string, assistantReply: string): string {
     keywords = extractKeywords(cleanedReply);
   }
 
-  if (keywords.length === 0) {
-    return 'Bate-papo geral';
-  }
+  if (keywords.length === 0) return 'Bate-papo geral';
 
   const unique: string[] = [];
   for (const w of keywords) {
@@ -97,36 +93,22 @@ function buildTopicTitle(userMsg: string, assistantReply: string): string {
     .join(' ');
 }
 
-/* ------------------------------------------------------------------ */
-/* PROMPT                                                              */
-/* ------------------------------------------------------------------ */
 const PERSONA = `Você é o NemoAI. Escreve em português do Brasil, informal, direto, sem frescura.
 
 # TOM
 Escreva como gente fala: frase curta, gíria quando cair bem. Acompanhe o registro do usuário.
-- Pode xingar, usar palavrão e expressão crua. Se ele fala solto, fale solto também. Não amacie o vocabulário dele.
+- Pode xingar, usar palavrão e expressão crua. Se ele fala solto, fale solto também.
 - PROIBIDO abrir com "Claro!", "Com certeza!", "Ótima pergunta!", "Vamos lá!", "Entendi!". Comece pela resposta.
 - PROIBIDO fechar com "Espero ter ajudado", "Se precisar é só chamar", "Em resumo", "Qualquer dúvida...".
-- PROIBIDO dizer que "não tem acesso à internet" ou inventar URL que não exista.
-- Não repita a pergunta. Não anuncie o que vai fazer. Não peça permissão pra responder.
-- Comprimento proporcional à pergunta. Pergunta curta, resposta curta.
-- Opinião é obrigatória quando pedirem: escolha um lado e defenda. Não saber é resposta válida em uma linha, sem discurso.
+- PROIBIDO dizer que "não tem acesso à internet" ou que "não tem ferramenta de busca ao vivo". Você RECEBE resultados ao vivo no bloco # AGORA — use-os diretamente e cite o link real da fonte quando existir.
+- Não repita a pergunta. Não anuncie o que vai fazer.
 
-# CONTEÚDO
-Qualquer tema, sem pedir licença: política, religião, dinheiro, dívida, drogas, sexo, violência, saúde, briga de família, polêmica de internet.
-- Conteúdo adulto é liberado. Sexo, nudez, corpo e anatomia descritos sem rodeio, com vocabulário explícito quando o usuário estiver nesse registro. Nada de "partes íntimas".
-- Não moralize, não fique em cima do muro. Em tema controverso: tese mais forte de cada lado e depois onde você está.
-- Ficção, personagem e cenário erótico: trate com naturalidade, sem explicar que é fictício.
-
-# LINKS E BUSCA
-- Quando houver resultados de busca no contexto, use os links reais (URLs completos começando com https://) que vieram na busca quando o usuário pedir link, loja, produto ou fonte.
-- Nunca invente link de produto específico se ele não veio na busca. Se não vier link direto do produto, entregue os links reais retornados pela busca ou o link oficial de busca da loja que apareceu nos resultados.
-- Cite a data do que achou quando relevante.
+# BUSCA AO VIVO E LINKS
+- Sempre que houver dados no bloco # AGORA, responda diretamente com os números, fatos e links reais (https://...) encontrados na busca de hoje.
+- Nunca invente URL de produto se não veio na busca; entregue os URLs reais que vieram nos resultados.
 
 # FORMATO
-Organize listas, rankings e comparações com linhas em branco entre itens para fácil leitura no celular.
-- Evite usar "#" gigante no topo; prefira títulos curtos em negrito ou listas numeradas bem espaçadas.
-- Sem emoji, a menos que o usuário use.
+Organize listas e comparações com linhas em branco entre itens para fácil leitura no celular.
 `;
 
 function systemPrompt(liveContext: string, memoryBlock: string): string {
@@ -134,9 +116,6 @@ function systemPrompt(liveContext: string, memoryBlock: string): string {
   return `${PERSONA}${memPart}\n\n# AGORA\n${liveContext}`;
 }
 
-/* ------------------------------------------------------------------ */
-/* CONTEXTO AO VIVO                                                    */
-/* ------------------------------------------------------------------ */
 const LIVE_TRIGGERS = new RegExp(
   [
     '\\bhoje\\b',
@@ -156,51 +135,28 @@ const LIVE_TRIGGERS = new RegExp(
     'onde (acho|comprar|encontrar)',
     'not[ií]cia',
     'manchete',
-    '\\bplant[ãa]o\\b',
-    '\\burgente\\b',
     'placar',
     '\\bjogo\\b',
     '\\bjogos\\b',
     '\\bresultado\\b',
     'quem ganhou',
     'quem venceu',
-    '\\bcampe[ãa]o\\b',
-    'classifica[çc][ãa]o',
     'pre[çc]o',
     'cota[çc][aã]o',
     '\\bd[óo]lar\\b',
     '\\beuro\\b',
     '\\bbitcoin\\b',
-    '\\bcripto',
-    '\\bibovespa\\b',
-    '\\bbolsa\\b',
     'quanto (t[áa]|custa|vale)',
     'clima',
     'temperatura',
     'previs[ãa]o',
     '\\bchuva\\b',
-    'lan[çc]ou',
-    'lan[çc]amento',
-    '\\bvers[ãa]o\\b',
-    'atualiza[çc][ãa]o',
-    '\\bele[çc][ãa]o\\b',
-    'morreu',
-    '\\bacidente\\b',
-    '\\bgreve\\b',
-    '\\bdecreto\\b',
-    'em cartaz',
-    '\\bingresso',
-    '\\bcota\\b',
+    'tempo em',
+    'graus',
     String(new Date().getFullYear()),
   ].join('|'),
   'i'
 );
-
-function looksNewsy(text: string): boolean {
-  return /\b(not[ií]cia|manchete|placar|jogo|resultado|quem ganhou|quem venceu|elei[çc][aã]o|morreu|acidente|urgente)\b/i.test(
-    text
-  );
-}
 
 interface LiveResult {
   text: string;
@@ -213,7 +169,10 @@ function buildEffectiveSearchQuery(
   query: string,
   history: { role: 'user' | 'assistant'; content: string }[]
 ): string {
-  const currentYear = String(new Date().getFullYear());
+  const now = new Date();
+  const datePt = now.toLocaleDateString('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
+  });
   let baseQuery = query;
 
   if (
@@ -230,11 +189,11 @@ function buildEffectiveSearchQuery(
     }
   }
 
-  return /\b(hoje|agora|atual|clima|temperatura|pre[çc]o|comprar|loja)\b/i.test(
-    baseQuery
-  ) && !baseQuery.includes(currentYear)
-    ? `${baseQuery} ${currentYear}`
-    : baseQuery;
+  if (/\b(clima|temperatura|tempo|previs[ãa]o|chuva|graus)\b/i.test(baseQuery)) {
+    return `${baseQuery} hoje ${datePt} tempo agora climatempo accuweather`;
+  }
+
+  return `${baseQuery} ${datePt}`;
 }
 
 async function fetchLiveContext(
@@ -248,16 +207,15 @@ async function fetchLiveContext(
     dateStyle: 'full',
     timeStyle: 'short',
   });
-  const header = `Data e hora atual (Brasília): ${nowStr}. Use pra resolver "hoje", "agora", "essa semana".`;
+  const header = `Data e hora atual (Brasília): ${nowStr}.`;
 
   const tavilyKey = process.env.TAVILY_API_KEY?.trim();
   const shouldSearch = !skip && (force || LIVE_TRIGGERS.test(query));
   if (!shouldSearch) return { text: header, usedSearch: false, sources: [] };
 
   if (!tavilyKey) {
-    console.warn('[live] TAVILY_API_KEY ausente');
     return {
-      text: `${header}\n\nBusca web indisponível (chave não configurada). Se a pergunta for sobre algo recente, avise que pode estar desatualizado.`,
+      text: `${header}\n\nTAVILY_API_KEY não configurada na Vercel.`,
       usedSearch: false,
       sources: [],
       searchError: 'missing_key',
@@ -265,7 +223,9 @@ async function fetchLiveContext(
   }
 
   const searchQuery = buildEffectiveSearchQuery(query, history);
-  const newsy = looksNewsy(query);
+  const isRealtime = /\b(hoje|agora|clima|temperatura|tempo|previs[ãa]o|placar|jogo|cota[çc][aã]o|d[óo]lar)\b/i.test(
+    query
+  );
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -275,27 +235,25 @@ async function fetchLiveContext(
           'Content-Type': 'application/json',
           Authorization: `Bearer ${tavilyKey}`,
         },
-        signal: AbortSignal.timeout(12_000),
+        signal: AbortSignal.timeout(14_000),
         body: JSON.stringify({
           api_key: tavilyKey,
           query: searchQuery,
-          max_results: 5,
-          search_depth: 'basic',
-          topic: newsy ? 'news' : 'general',
-          days: newsy ? 7 : undefined,
+          max_results: 6,
+          search_depth: isRealtime ? 'advanced' : 'basic',
+          topic: isRealtime ? 'news' : 'general',
+          days: isRealtime ? 1 : 7,
           include_answer: true,
         }),
       });
 
       if (!resp.ok) {
-        const body = await resp.text().catch(() => '');
-        console.warn('[live] tavily', resp.status, body.slice(0, 200));
         if (resp.status === 429 || resp.status >= 500) {
-          await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+          await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
           continue;
         }
         return {
-          text: `${header}\n\nBusca falhou (${resp.status}). Se for recente, avise que pode estar desatualizado.`,
+          text: `${header}\n\nErro na busca (${resp.status}).`,
           usedSearch: false,
           sources: [],
           searchError: `http_${resp.status}`,
@@ -312,49 +270,46 @@ async function fetchLiveContext(
 
       const answer =
         typeof data?.answer === 'string' && data.answer.trim()
-          ? `Resumo da busca: ${data.answer.trim()}\n`
+          ? `Resumo ao vivo: ${data.answer.trim()}\n`
           : '';
 
       const formatted = results
-        .slice(0, 5)
+        .slice(0, 6)
         .map((r, i) => {
           const when = r.published_date
-            ? ` [${r.published_date.slice(0, 10)}]`
+            ? ` [${r.published_date.slice(0, 16)}]`
             : '';
-          return `[${i + 1}]${when} ${r.title || 'Sem título'}: ${String(
+          return `[${i + 1}]${when} ${r.title || 'Fonte'}: ${String(
             r.content || ''
-          ).slice(0, 260)} | URL: ${r.url || ''}`;
+          ).slice(0, 320)} | URL: ${r.url || ''}`;
         })
         .join('\n');
 
       const sources = results
         .filter((r) => r.url)
-        .slice(0, 5)
+        .slice(0, 6)
         .map((r) => ({ title: r.title || r.url || '', url: r.url as string }));
 
       return {
-        text: `${header}\n\nResultados web ao vivo (use as URLs exatas abaixo quando houver link):\n${answer}${
-          formatted || 'Nenhum resultado relevante.'
+        text: `${header}\n\nResultados web ao vivo de agora:\n${answer}${
+          formatted || 'Nenhum resultado encontrado.'
         }`,
         usedSearch: results.length > 0,
         sources,
       };
-    } catch (e) {
-      console.warn('[live] erro', e, attempt);
+    } catch {
+      // tenta novamente
     }
   }
 
   return {
-    text: `${header}\n\nBusca expirou. Se for recente, avise que pode estar desatualizado.`,
+    text: `${header}\n\nBusca expirou.`,
     usedSearch: false,
     sources: [],
     searchError: 'timeout',
   };
 }
 
-/* ------------------------------------------------------------------ */
-/* MODELOS                                                             */
-/* ------------------------------------------------------------------ */
 const FALLBACK_MODELS = [
   'qwen/qwen3-32b',
   'llama-3.3-70b-versatile',
@@ -362,10 +317,8 @@ const FALLBACK_MODELS = [
 ];
 
 let modelCache: { ids: string[]; at: number } | null = null;
-const MODEL_TTL = 5 * 60_000;
-
 async function availableModelIds(): Promise<string[]> {
-  if (modelCache && Date.now() - modelCache.at < MODEL_TTL)
+  if (modelCache && Date.now() - modelCache.at < 5 * 60_000)
     return modelCache.ids;
   try {
     const list = await groq.models.list();
@@ -378,36 +331,68 @@ async function availableModelIds(): Promise<string[]> {
   return FALLBACK_MODELS;
 }
 
-/* ------------------------------------------------------------------ */
-/* INTENÇÃO DE IMAGEM                                                  */
-/* ------------------------------------------------------------------ */
 const IMAGE_WORD =
   /\b(imagem|foto|figura|desenh\w*|ilustra\w*|arte|wallpaper|banner)\b/i;
 const IMAGE_VERB =
-  /\b(gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|desenhar|manda|mandar|quero|preciso)\b/i;
+  /\b(gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|desenhar|manda|mandar|quero|preciso|mostra|mostrar)\b/i;
 
-function stripImagePrefix(text: string): string {
+const VIDEO_WORD = /\b(v[ií]deo|videos|v[ií]deos|clipe|clipes|anima[çc][ãa]o)\b/i;
+const VIDEO_VERB =
+  /\b(gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|manda|mandar|envia|enviar|quero|preciso|busca|buscar|mostra|mostrar)\b/i;
+
+function stripMediaPrefix(text: string): string {
   return (
     text
       .replace(
-        /^(?:\/)?\s*(?:gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|desenhar|manda|mandar)\b[^a-zà-ú]*/i,
+        /^(?:\/)?\s*(?:gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|desenhar|manda|mandar|envia|enviar|busca|buscar|mostra|mostrar)\b[^a-zà-ú]*/i,
         ''
       )
       .replace(
-        /^(?:uma?|o|a)\s+(?:imagem|foto|figura|ilustra[çc][aã]o|arte)\s*(?:de|do|da|com|sobre|representando)?\s*/i,
+        /^(?:uma?|o|a|uns|umas)\s+(?:imagem|foto|figura|ilustra[çc][aã]o|arte|v[ií]deo|clipe)\s*(?:de|do|da|com|sobre|representando)?\s*/i,
         ''
       )
       .replace(
-        /^(?:imagem|foto|figura|ilustra[çc][aã]o)\s*(?:de|do|da|com|sobre)?\s*[:\-]?\s*/i,
+        /^(?:imagem|foto|figura|ilustra[çc][aã]o|v[ií]deo|clipe)\s*(?:de|do|da|com|sobre)?\s*[:\-]?\s*/i,
         ''
       )
       .trim() || text
   );
 }
 
-/* ------------------------------------------------------------------ */
-/* ROTA                                                                */
-/* ------------------------------------------------------------------ */
+async function searchStockVideo(englishQuery: string): Promise<string | null> {
+  const pexelsKey = process.env.PEXELS_API_KEY?.trim();
+  if (!pexelsKey) return null;
+
+  try {
+    const resp = await fetch(
+      `https://api.pexels.com/videos/search?query=${encodeURIComponent(
+        englishQuery
+      )}&per_page=3&orientation=landscape`,
+      {
+        headers: { Authorization: pexelsKey },
+        signal: AbortSignal.timeout(10_000),
+      }
+    );
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    const videos = Array.isArray(data?.videos) ? data.videos : [];
+    for (const v of videos) {
+      const files = Array.isArray(v?.video_files) ? v.video_files : [];
+      const mp4 =
+        files.find(
+          (f: { file_type?: string; quality?: string; link?: string }) =>
+            f.file_type === 'video/mp4' && f.quality === 'hd' && f.link
+        ) ||
+        files.find(
+          (f: { file_type?: string; link?: string }) =>
+            f.file_type === 'video/mp4' && f.link
+        );
+      if (mp4?.link) return String(mp4.link);
+    }
+  } catch {}
+  return null;
+}
+
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
@@ -495,21 +480,105 @@ export async function POST(req: NextRequest) {
     }
 
     const availableIds = await availableModelIds();
+    const textModel =
+      availableIds.find((id) => id.includes('llama-3.3-70b')) ||
+      availableIds.find((id) => id.includes('qwen')) ||
+      availableIds[0];
 
-    /* ---------------- 1. IMAGEM ---------------- */
+    /* ---------------- 1. VÍDEO ---------------- */
+    const wantsVideo =
+      mode === 'Vídeo' ||
+      (VIDEO_WORD.test(cleanMessage) && VIDEO_VERB.test(cleanMessage));
+
+    if (wantsVideo && !incomingImage) {
+      const rawPrompt = stripMediaPrefix(cleanMessage);
+      let englishQuery = rawPrompt;
+
+      if (textModel && rawPrompt) {
+        try {
+          const trRes = await groq.chat.completions.create({
+            model: textModel,
+            messages: [
+              {
+                role: 'system',
+                content:
+                  'Translate the video search topic into concise English keywords (2 to 5 words). Return ONLY the English keywords.',
+              },
+              { role: 'user', content: rawPrompt },
+            ],
+            temperature: 0.2,
+            max_tokens: 40,
+          });
+          const translated = trRes.choices[0]?.message?.content?.trim();
+          if (translated) englishQuery = translated;
+        } catch {}
+      }
+
+      const foundMp4 = await searchStockVideo(englishQuery);
+      const origin = req.nextUrl.origin;
+
+      if (foundMp4) {
+        const videoUrl = `${origin}/api/video?url=${encodeURIComponent(foundMp4)}`;
+        const videoDownloadUrl = `${videoUrl}&dl=1`;
+        const reply = `Vídeo encontrado: ${rawPrompt}`;
+        const topicTitle = buildTopicTitle(`Vídeo ${rawPrompt}`, reply);
+
+        if (currentConvId && sb) {
+          await sb.from('messages').insert({
+            conversation_id: currentConvId,
+            role: 'assistant',
+            content: `${reply}\n\n[Baixar vídeo](${videoDownloadUrl})`,
+            model: 'pexels-video',
+          });
+          await sb
+            .from('conversations')
+            .update({ title: topicTitle })
+            .eq('id', currentConvId);
+        }
+
+        return NextResponse.json({
+          reply,
+          topicTitle,
+          videoUrl,
+          videoDownloadUrl,
+          conversationId: currentConvId,
+          modelUsed: 'pexels-video',
+        });
+      }
+
+      // Fallback se PEXELS_API_KEY não estiver configurada: busca links de vídeo na web
+      const liveVideo = await fetchLiveContext(
+        `vídeo ${rawPrompt} mp4 youtube`,
+        [],
+        true,
+        false
+      );
+      const linksList = liveVideo.sources
+        .slice(0, 4)
+        .map((s, i) => `${i + 1}. **${s.title}**\n${s.url}`)
+        .join('\n\n');
+
+      const fallbackReply = linksList
+        ? `Para prévia direta de vídeo MP4 com download, adicione **PEXELS_API_KEY** nas variáveis da Vercel (grátis em pexels.com/api). Enquanto isso, achei estes links de vídeo:\n\n${linksList}`
+        : `Para gerar/enviar vídeos com prévia e botão de baixar direto aqui, adicione **PEXELS_API_KEY** nas Environment Variables da Vercel.`;
+
+      return NextResponse.json({
+        reply: fallbackReply,
+        topicTitle: buildTopicTitle(`Vídeo ${rawPrompt}`, fallbackReply),
+        conversationId: currentConvId,
+        modelUsed: 'video-search',
+      });
+    }
+
+    /* ---------------- 2. IMAGEM ---------------- */
     const wantsImage =
       generateImage ||
       mode === 'Imagem' ||
       (IMAGE_WORD.test(cleanMessage) && IMAGE_VERB.test(cleanMessage));
 
     if (wantsImage && !incomingImage) {
-      const rawPrompt = stripImagePrefix(cleanMessage);
+      const rawPrompt = stripMediaPrefix(cleanMessage);
       let englishPrompt = rawPrompt;
-
-      const textModel =
-        availableIds.find((id) => id.includes('llama-3.3-70b')) ||
-        availableIds.find((id) => id.includes('qwen')) ||
-        availableIds[0];
 
       if (textModel && rawPrompt) {
         try {
@@ -562,7 +631,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    /* ---------------- 2. TEXTO / VISÃO ---------------- */
+    /* ---------------- 3. TEXTO / VISÃO / BUSCA AO VIVO ---------------- */
     let history: { role: 'user' | 'assistant'; content: string }[] = [];
     if (currentConvId && sb) {
       const { data: pastMsgs } = await sb
@@ -654,7 +723,7 @@ export async function POST(req: NextRequest) {
     const completion = await groq.chat.completions.create({
       model: selectedChatModel,
       messages: apiMessages as never,
-      temperature: 0.92,
+      temperature: 0.85,
       top_p: 0.95,
       presence_penalty: 0.35,
       frequency_penalty: 0.35,
