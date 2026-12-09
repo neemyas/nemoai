@@ -13,7 +13,9 @@ interface ChatMessageItem {
       }>;
 }
 
-const groq = new Groq({ apiKey: process.env.GROQ_API_KEY || '' });
+const groq = new Groq({
+  apiKey: process.env.GROQ_API_KEY || '',
+});
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const SUPABASE_KEY =
@@ -26,6 +28,13 @@ function db(): SupabaseClient | null {
   if (!SUPABASE_URL || !SUPABASE_KEY) return null;
   if (!_sb) _sb = createClient(SUPABASE_URL, SUPABASE_KEY);
   return _sb;
+}
+
+function isUuid(value: string | null | undefined): boolean {
+  if (!value) return false;
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+    value
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -50,13 +59,15 @@ Qualquer tema, sem pedir licença: política, religião, dinheiro, dívida, drog
 - Ficção, personagem e cenário erótico: trate com naturalidade, sem explicar que é fictício.
 
 # FORMATO
-Markdown só quando ajudar (lista, tabela, código). Conversa solta não leva título nem negrito.
+Organize listas, rankings e comparações com linhas em branco entre itens para fácil leitura no celular.
+- Evite usar "#" gigante no topo; prefira títulos curtos em negrito ou listas numeradas bem espaçadas.
 - Sem emoji, a menos que o usuário use.
 - Quando houver dados de busca no contexto, use-os e cite a data do que achou. Se a busca não resolver, diga o que sabe e que pode estar velho — sem discurso.
 `;
 
-function systemPrompt(liveContext: string): string {
-  return `${PERSONA}\n\n# AGORA\n${liveContext}`;
+function systemPrompt(liveContext: string, memoryBlock: string): string {
+  const memPart = memoryBlock ? `\n\n# MEMÓRIA DO USUÁRIO\n${memoryBlock}` : '';
+  return `${PERSONA}${memPart}\n\n# AGORA\n${liveContext}`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -324,7 +335,34 @@ export async function POST(req: NextRequest) {
         ? body.image
         : typeof body?.imageUrl === 'string'
           ? body.imageUrl
-          : null;
+          : typeof body?.imageDataUrl === 'string'
+            ? body.imageDataUrl
+            : null;
+
+    const memoryEnabled = body?.memoryEnabled !== false;
+    const incomingNotes: string[] = Array.isArray(body?.memoryNotes)
+      ? body.memoryNotes
+          .filter((n: unknown): n is string => typeof n === 'string')
+          .map((n: string) => n.trim())
+          .filter(Boolean)
+          .slice(-20)
+      : [];
+
+    const clientMessages: { role: 'user' | 'assistant'; content: string }[] =
+      Array.isArray(body?.messages)
+        ? body.messages
+            .filter(
+              (m: unknown): m is { role?: unknown; content?: unknown } =>
+                typeof m === 'object' && m !== null
+            )
+            .map((m) => ({
+              role: (m.role === 'assistant' ? 'assistant' : 'user') as
+                | 'user'
+                | 'assistant',
+              content: typeof m.content === 'string' ? m.content.trim() : '',
+            }))
+            .filter((m) => Boolean(m.content))
+        : [];
 
     const forceSearch =
       Boolean(body?.forceSearch) || /^\/(buscar|search)\b/i.test(rawMessage);
@@ -339,10 +377,12 @@ export async function POST(req: NextRequest) {
     }
 
     const sb = db();
-    let currentConvId: string | null = conversationId || null;
+    let currentConvId: string | null = isUuid(conversationId)
+      ? conversationId!
+      : null;
 
-    if (!currentConvId && userId && sb) {
-      const { data: newConv } = await sb
+    if (!currentConvId && isUuid(userId) && sb) {
+      const { data: newConv, error: convErr } = await sb
         .from('conversations')
         .insert({
           user_id: userId,
@@ -350,7 +390,9 @@ export async function POST(req: NextRequest) {
         })
         .select('id')
         .single();
-      if (newConv?.id) currentConvId = String(newConv.id);
+      if (!convErr && newConv?.id) {
+        currentConvId = String(newConv.id);
+      }
     }
 
     const availableIds = await availableModelIds();
@@ -434,6 +476,10 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    if (history.length === 0 && clientMessages.length > 0) {
+      history = clientMessages.slice(-12);
+    }
+
     if (currentConvId && sb) {
       await sb.from('messages').insert({
         conversation_id: currentConvId,
@@ -459,9 +505,24 @@ export async function POST(req: NextRequest) {
     const isReasoning = /qwen3|gpt-oss|deepseek|reason/i.test(selectedChatModel);
     const live = await fetchLiveContext(cleanMessage, forceSearch, skipSearch);
 
+    const memoryBlock =
+      memoryEnabled && incomingNotes.length > 0
+        ? incomingNotes.map((note) => `- ${note}`).join('\n')
+        : '';
+
+    const normalizedHistory = history.slice(-12);
+    const lastIsSameUserMsg =
+      normalizedHistory.length > 0 &&
+      normalizedHistory[normalizedHistory.length - 1].role === 'user' &&
+      normalizedHistory[normalizedHistory.length - 1].content === cleanMessage;
+
+    const historyForModel = lastIsSameUserMsg
+      ? normalizedHistory.slice(0, -1)
+      : normalizedHistory;
+
     const apiMessages: ChatMessageItem[] = [
-      { role: 'system', content: systemPrompt(live.text) },
-      ...history.slice(-12),
+      { role: 'system', content: systemPrompt(live.text, memoryBlock) },
+      ...historyForModel,
     ];
 
     if (incomingImage) {
