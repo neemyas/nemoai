@@ -43,6 +43,7 @@ type Conversation = {
   id: string;
   title: string;
   userId?: string;
+  user_id?: string;
   updatedAt?: number;
   messages?: Message[];
 };
@@ -192,7 +193,11 @@ export default function NemoAIPage() {
       const rawConvs = window.localStorage.getItem(getConvStorageKey(currentUser.id));
       const localConvs: Conversation[] = rawConvs ? JSON.parse(rawConvs) : [];
       const validConvs = Array.isArray(localConvs)
-        ? localConvs.filter((c) => !excludedIds.includes(c.id))
+        ? localConvs.filter(
+            (c) =>
+              !excludedIds.includes(c.id) &&
+              (!c.userId || c.userId === currentUser.id)
+          )
         : [];
       setConversations(validConvs);
 
@@ -218,18 +223,14 @@ export default function NemoAIPage() {
     setAccounts(next);
     try {
       window.localStorage.setItem(STORAGE_ACCOUNTS_KEY, JSON.stringify(next));
-    } catch {
-      // Ignora erro de storage
-    }
+    } catch {}
   }
 
   function persistConversations(userId: string, next: Conversation[]) {
     setConversations(next);
     try {
       window.localStorage.setItem(getConvStorageKey(userId), JSON.stringify(next));
-    } catch {
-      // Ignora erro de storage
-    }
+    } catch {}
   }
 
   function recordDeletedConvIds(userId: string, idsToAdd: string[]) {
@@ -237,9 +238,7 @@ export default function NemoAIPage() {
       const merged = Array.from(new Set([...prev, ...idsToAdd]));
       try {
         window.localStorage.setItem(getDeletedConvKey(userId), JSON.stringify(merged));
-      } catch {
-        // Ignora erro de storage
-      }
+      } catch {}
       return merged;
     });
   }
@@ -252,9 +251,7 @@ export default function NemoAIPage() {
       const next = [...prev.slice(-39), clean];
       try {
         window.localStorage.setItem(getMemoryNotesKey(userId), JSON.stringify(next));
-      } catch {
-        // Ignora erro de storage
-      }
+      } catch {}
       return next;
     });
   }
@@ -264,9 +261,7 @@ export default function NemoAIPage() {
     setMemoryActive(next);
     try {
       window.localStorage.setItem(STORAGE_MEMORY_KEY, next ? '1' : '0');
-    } catch {
-      // Ignora erro de storage
-    }
+    } catch {}
   }
 
   function handleAuthSubmit(e: React.FormEvent) {
@@ -294,7 +289,7 @@ export default function NemoAIPage() {
 
       const displayName = nameInput.trim() || cleanEmail.split('@')[0] || 'Usuário';
       const newAccount: UserAccount = {
-        id: `acc_${Date.now()}`,
+        id: `acc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         name: displayName,
         email: cleanEmail,
         password: cleanPass,
@@ -303,9 +298,7 @@ export default function NemoAIPage() {
       persistAccounts([...accounts, newAccount]);
       try {
         window.localStorage.setItem(STORAGE_SESSION_KEY, newAccount.id);
-      } catch {
-        // Ignora erro de storage
-      }
+      } catch {}
       setCurrentUser(newAccount);
       setNameInput('');
       setEmailInput('');
@@ -323,9 +316,7 @@ export default function NemoAIPage() {
 
     try {
       window.localStorage.setItem(STORAGE_SESSION_KEY, matched.id);
-    } catch {
-      // Ignora erro de storage
-    }
+    } catch {}
     setCurrentUser(matched);
     setEmailInput('');
     setPasswordInput('');
@@ -334,9 +325,7 @@ export default function NemoAIPage() {
   function handleLogout() {
     try {
       window.localStorage.removeItem(STORAGE_SESSION_KEY);
-    } catch {
-      // Ignora erro de storage
-    }
+    } catch {}
     setCurrentUser(null);
     setAuthMode('login');
     setSidebarOpen(false);
@@ -387,12 +376,15 @@ export default function NemoAIPage() {
       const rawList = Array.isArray(data)
         ? data
         : Array.isArray(data?.conversations)
-        ? data.conversations
-        : [];
+          ? data.conversations
+          : [];
 
-      const filteredRemote = rawList.filter(
-        (c: Conversation) => c?.id && !excludedIds.includes(c.id)
-      );
+      // TRAVA: só aceita conversas cujo dono seja exatamente o usuário atual
+      const filteredRemote = rawList.filter((c: Conversation) => {
+        if (!c?.id || excludedIds.includes(c.id)) return false;
+        const ownerId = c.userId || c.user_id;
+        return ownerId === user.id;
+      });
 
       if (filteredRemote.length > 0) {
         setConversations((prev) => {
@@ -405,6 +397,7 @@ export default function NemoAIPage() {
             map.set(item.id, {
               ...existing,
               ...item,
+              userId: user.id,
               messages:
                 Array.isArray(item.messages) && item.messages.length > 0
                   ? item.messages
@@ -417,15 +410,11 @@ export default function NemoAIPage() {
               getConvStorageKey(user.id),
               JSON.stringify(merged)
             );
-          } catch {
-            // Ignora erro de storage
-          }
+          } catch {}
           return merged;
         });
       }
-    } catch {
-      // Mantém conversas locais em caso de falha de rede
-    }
+    } catch {}
   }
 
   async function handleSelectConversation(conv: Conversation) {
@@ -461,7 +450,6 @@ export default function NemoAIPage() {
         }
       }
     } catch {
-      // Mantém mensagens locais já carregadas
     } finally {
       setLoading(false);
     }
@@ -482,7 +470,6 @@ export default function NemoAIPage() {
         });
       }
     } catch {
-      // Ignora erro remoto pois já removeu localmente
     } finally {
       const nextList = conversations.filter((item) => item.id !== convId);
       persistConversations(currentUser.id, nextList);
@@ -508,9 +495,7 @@ export default function NemoAIPage() {
           `/api/conversations/${item.id}?userId=${encodeURIComponent(currentUser.id)}`,
           { method: 'DELETE' }
         );
-      } catch {
-        // Ignora erro individual
-      }
+      } catch {}
     }
 
     const kept = currentConvId
@@ -691,6 +676,7 @@ export default function NemoAIPage() {
           ? {
               ...c,
               id: finalConvId,
+              userId: currentUser.id,
               updatedAt: Date.now(),
               messages: finalMessages,
             }
