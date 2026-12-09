@@ -1351,4 +1351,149 @@ export default function NemoAIPage() {
               const textToShow =
                 msg.role === 'assistant' ? parsed.cleanText : msg.content;
               const isGeneratedAssistantImage =
-                msg.role === 'assistant
+                msg.role === 'assistant' && Boolean(resolvedImage);
+
+              return (
+                <div
+                  key={msg.id || idx}
+                  className={`flex ${
+                    msg.role === 'user' ? 'justify-end' : 'justify-start'
+                  }`}
+                >
+                  <div
+                    className={`max-w-[88%] sm:max-w-[75%] rounded-2xl px-3.5 py-2.5 text-sm break-words space-y-2 ${
+                      msg.role === 'user'
+                        ? 'bg-emerald-500 text-zinc-950 font-medium whitespace-pre-wrap'
+                        : 'bg-zinc-900 text-zinc-100 border border-zinc-800'
+                    }`}
+                  >
+                    {resolvedImage && (
+                      <div className="space-y-2">
+                        <img
+                          src={resolvedImage}
+                          alt={msg.attachmentName || 'Imagem'}
+                          className="max-h-72 w-auto rounded-xl object-contain"
+                        />
+                        {isGeneratedAssistantImage && (
+                          <a
+                            href={buildDownloadHref(
+                              resolvedImage,
+                              msg.downloadUrl
+                            )}
+                            download="nemoai-imagem.jpg"
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-100 transition"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Baixar imagem</span>
+                          </a>
+                        )}
+                      </div>
+                    )}
+                    {textToShow &&
+                      (msg.role === 'assistant' ? (
+                        <FormattedAssistantText text={textToShow} />
+                      ) : (
+                        <div>{textToShow}</div>
+                      ))}
+                  </div>
+                </div>
+              );
+            })}
+
+            {loading && (
+              <div className="flex justify-start">
+                <div className="rounded-2xl bg-zinc-900 border border-zinc-800 px-3.5 py-2 text-xs text-zinc-400">
+                  Pensando...
+                </div>
+              </div>
+            )}
+
+            <div ref={messagesEndRef} />
+          </div>
+        </main>
+
+        <div className="shrink-0 border-t border-zinc-800 bg-zinc-950 px-3 sm:px-4 py-2.5 space-y-2">
+          {attachedFile && (
+            <div className="max-w-3xl mx-auto flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200">
+              <div className="flex items-center gap-2 min-w-0">
+                <Paperclip className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate">{attachedFile.name}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAttachedFile(null)}
+                aria-label="Remover arquivo anexado"
+                className="p-0.5 text-zinc-400 hover:text-zinc-100 shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <div className="max-w-3xl mx-auto flex items-center gap-2 overflow-x-auto pb-0.5">
+            {QUICK_MODES.map((item) => {
+              const Icon = item.icon;
+              const active = mode === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setMode(active ? 'Padrão' : item.id)}
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition shrink-0 ${
+                    active
+                      ? 'bg-emerald-500 text-zinc-950'
+                      : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800 border border-zinc-800'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <form
+            onSubmit={handleSend}
+            className="max-w-3xl mx-auto flex items-center gap-2"
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*,.txt,.md,.json,.csv,.js,.jsx,.ts,.tsx,.py,.html,.css,.sql,.xml,.yaml,.yml,.log,.pdf"
+              onChange={handleFileChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title="Enviar imagem ou arquivo"
+              aria-label="Enviar imagem ou arquivo"
+              className="shrink-0 rounded-xl border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 p-2.5 transition"
+            >
+              <Paperclip className="w-4 h-4" />
+            </button>
+            <input
+              type="text"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder={
+                mode === 'Imagem'
+                  ? 'Descreva a imagem que deseja gerar...'
+                  : 'Digite sua mensagem para o NemoAI...'
+              }
+              className="flex-1 min-w-0 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-emerald-400"
+            />
+            <button
+              type="submit"
+              disabled={loading || (!input.trim() && !attachedFile)}
+              className="shrink-0 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 p-2.5 transition disabled:opacity-40"
+              aria-label="Enviar mensagem"
+            >
+              <Send className="w-4 h-4" />
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+}
