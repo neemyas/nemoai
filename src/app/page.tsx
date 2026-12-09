@@ -90,6 +90,70 @@ function buildDownloadHref(imageSrc: string, downloadUrl?: string): string {
   return `${imageSrc}${imageSrc.includes('?') ? '&' : '?'}dl=1`;
 }
 
+function renderInlineBold(text: string): React.ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-white">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+function FormattedAssistantText({ text }: { text: string }) {
+  const blocks = text.split(/\n{2,}/);
+
+  return (
+    <div className="space-y-2.5 leading-relaxed">
+      {blocks.map((block, bIdx) => {
+        const trimmed = block.trim();
+        if (!trimmed) return null;
+
+        const headingMatch = trimmed.match(/^#{1,4}\s+(.*)$/);
+        if (headingMatch) {
+          return (
+            <div
+              key={bIdx}
+              className="text-sm font-semibold text-emerald-300 pt-0.5"
+            >
+              {renderInlineBold(headingMatch[1])}
+            </div>
+          );
+        }
+
+        const lines = trimmed.split('\n');
+        const isBulletGroup = lines.every((l) => /^\s*[-*•]\s+/.test(l));
+        if (isBulletGroup) {
+          return (
+            <ul key={bIdx} className="space-y-1.5 pl-4 list-disc marker:text-emerald-400">
+              {lines.map((l, lIdx) => (
+                <li key={lIdx} className="text-zinc-100">
+                  {renderInlineBold(l.replace(/^\s*[-*•]\s+/, ''))}
+                </li>
+              ))}
+            </ul>
+          );
+        }
+
+        return (
+          <p key={bIdx} className="text-zinc-100">
+            {lines.map((line, lIdx) => (
+              <React.Fragment key={lIdx}>
+                {lIdx > 0 && <br />}
+                {renderInlineBold(line.replace(/^#{1,4}\s+/, ''))}
+              </React.Fragment>
+            ))}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
 type AttachedFile = {
   name: string;
   type: string;
@@ -379,7 +443,6 @@ export default function NemoAIPage() {
           ? data.conversations
           : [];
 
-      // TRAVA: só aceita conversas cujo dono seja exatamente o usuário atual
       const filteredRemote = rawList.filter((c: Conversation) => {
         if (!c?.id || excludedIds.includes(c.id)) return false;
         const ownerId = c.userId || c.user_id;
@@ -603,7 +666,10 @@ export default function NemoAIPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: combinedMessage,
-          messages: nextMessages,
+          messages: nextMessages.map((m) => ({
+            role: m.role,
+            content: m.content,
+          })),
           conversationId: serverConvId,
           userId: currentUser.id,
           userEmail: currentUser.email,
@@ -999,9 +1065,9 @@ export default function NemoAIPage() {
                   }`}
                 >
                   <div
-                    className={`max-w-[88%] sm:max-w-[75%] rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-wrap break-words space-y-2 ${
+                    className={`max-w-[88%] sm:max-w-[75%] rounded-2xl px-3.5 py-2.5 text-sm break-words space-y-2 ${
                       msg.role === 'user'
-                        ? 'bg-emerald-500 text-zinc-950 font-medium'
+                        ? 'bg-emerald-500 text-zinc-950 font-medium whitespace-pre-wrap'
                         : 'bg-zinc-900 text-zinc-100 border border-zinc-800'
                     }`}
                   >
@@ -1024,7 +1090,12 @@ export default function NemoAIPage() {
                         )}
                       </div>
                     )}
-                    {textToShow && <div>{textToShow}</div>}
+                    {textToShow &&
+                      (msg.role === 'assistant' ? (
+                        <FormattedAssistantText text={textToShow} />
+                      ) : (
+                        <div>{textToShow}</div>
+                      ))}
                   </div>
                 </div>
               );
