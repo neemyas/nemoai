@@ -1,3 +1,45 @@
+  async function handleStartCheckout(
+    planId: PlanId,
+    method: 'pix' | 'card' = 'pix'
+  ) {
+    if (!currentUser || planId === 'free') return;
+    setCheckoutError('');
+    setCheckoutLoading(true);
+    setPixData(null);
+
+    try {
+      const res = await fetch('/api/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: currentUser.id,
+          email: currentUser.email,
+          planId,
+          method,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setCheckoutError(data?.error || 'Não foi possível iniciar o pagamento.');
+        return;
+      }
+
+      if (data.method === 'card' && data.checkoutUrl) {
+        window.location.href = data.checkoutUrl;
+        return;
+      }
+
+      if (data.qrCode) {
+        setPixData(data);
+      } else {
+        setCheckoutError('Não foi possível gerar o Pix agora.');
+      }
+    } catch {
+      setCheckoutError('Erro de conexão ao iniciar pagamento.');
+    } finally {
+      setCheckoutLoading(false);
+    }
+  }
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
@@ -542,7 +584,10 @@ export default function NemoAIPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading, transcribing]);
 
-  async function handleStartCheckout(planId: PlanId) {
+  async function handleStartCheckout(
+    planId: PlanId,
+    method: 'pix' | 'card' = 'pix'
+  ) {
     if (!currentUser || planId === 'free') return;
     setCheckoutError('');
     setCheckoutLoading(true);
@@ -556,16 +601,27 @@ export default function NemoAIPage() {
           userId: currentUser.id,
           email: currentUser.email,
           planId,
+          method,
         }),
       });
       const data = await res.json();
-      if (!res.ok || !data?.qrCode) {
-        setCheckoutError(data?.error || 'Não foi possível gerar o Pix agora.');
-      } else {
+      if (!res.ok) {
+        setCheckoutError(data?.error || 'Não foi possível iniciar o pagamento.');
+        return;
+      }
+
+      if (data.method === 'card' && data.checkoutUrl) {
+        window.location.href = data.checkoutUrl;
+        return;
+      }
+
+      if (data.qrCode) {
         setPixData(data);
+      } else {
+        setCheckoutError('Não foi possível gerar o Pix agora.');
       }
     } catch {
-      setCheckoutError('Erro de conexão ao gerar cobrança Pix.');
+      setCheckoutError('Erro de conexão ao iniciar pagamento.');
     } finally {
       setCheckoutLoading(false);
     }
@@ -1551,28 +1607,44 @@ export default function NemoAIPage() {
                           </ul>
                         </div>
 
-                        <button
-                          type="button"
-                          disabled={
-                            isCurrent || pid === 'free' || checkoutLoading
-                          }
-                          onClick={() => handleStartCheckout(pid)}
-                          className={`w-full rounded-lg py-2 text-xs font-semibold transition ${
-                            isCurrent
-                              ? 'bg-zinc-800 text-zinc-400 cursor-default'
-                              : pid === 'free'
-                                ? 'bg-zinc-900 text-zinc-500 cursor-default'
-                                : 'bg-emerald-500 hover:bg-emerald-400 text-zinc-950'
-                          }`}
-                        >
-                          {isCurrent
-                            ? 'Plano atual'
-                            : pid === 'free'
-                              ? 'Incluso'
-                              : checkoutLoading
-                                ? 'Gerando Pix...'
-                                : 'Assinar via Pix'}
-                        </button>
+                        {isCurrent ? (
+                          <button
+                            type="button"
+                            disabled
+                            className="w-full rounded-lg py-2 text-xs font-semibold bg-zinc-800 text-zinc-400 cursor-default"
+                          >
+                            Plano atual
+                          </button>
+                        ) : pid === 'free' ? (
+                          <button
+                            type="button"
+                            disabled
+                            className="w-full rounded-lg py-2 text-xs font-semibold bg-zinc-900 text-zinc-500 cursor-default"
+                          >
+                            Incluso
+                          </button>
+                        ) : (
+                          <div className="space-y-1.5">
+                            <button
+                              type="button"
+                              disabled={checkoutLoading}
+                              onClick={() => handleStartCheckout(pid, 'pix')}
+                              className="w-full rounded-lg py-2 text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-zinc-950 transition disabled:opacity-50"
+                            >
+                              {checkoutLoading
+                                ? 'Aguarde...'
+                                : 'Pagar com Pix (30 dias)'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={checkoutLoading}
+                              onClick={() => handleStartCheckout(pid, 'card')}
+                              className="w-full rounded-lg py-2 text-xs font-semibold border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-100 transition disabled:opacity-50"
+                            >
+                              Cartão de Crédito (Mensal)
+                            </button>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
