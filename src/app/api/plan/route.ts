@@ -54,4 +54,3 @@ export async function GET(req: NextRequest) {
     config: PLANS[activePlan] || PLANS.free,
   });
 }
-
