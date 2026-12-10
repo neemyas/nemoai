@@ -114,7 +114,7 @@ async function checkAndConsumeQuota(
 
 function buildTopicTitle(userMsg: string, assistantReply: string): string {
   const cleanedUser = userMsg
-    .replace(/\[(?:Imagem\vert{}Arquivo)[^\]]*\]/gi, ' ')
+    .replace(/\[(?:Imagem|Arquivo)[^\]]*\]/gi, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
@@ -429,50 +429,58 @@ function stripMediaPrefix(text: string): string {
   );
 }
 
-async function generateFalFluxImage(
+async function generateCloudflareFluxImage(
   englishPrompt: string
-): Promise<{ url?: string; error?: string }> {
-  const falKey = process.env.FAL_KEY?.trim();
-  if (!falKey) {
-    return { error: 'FAL_KEY não configurada na Vercel.' };
+): Promise<{ dataUrl?: string; error?: string }> {
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
+
+  if (!accountId || !apiToken) {
+    return {
+      error:
+        'Configure CLOUDFLARE_ACCOUNT_ID e CLOUDFLARE_API_TOKEN na Vercel.',
+    };
   }
 
   try {
-    const resp = await fetch('https://fal.run/fal-ai/flux/schnell', {
-      method: 'POST',
-      headers: {
-        Authorization: `Key ${falKey}`,
-        'Content-Type': 'application/json',
-      },
-      signal: AbortSignal.timeout(25_000),
-      body: JSON.stringify({
-        prompt: englishPrompt,
-        image_size: 'landscape_4_3',
-        num_inference_steps: 4,
-        num_images: 1,
-        enable_safety_checker: false,
-      }),
-    });
+    const resp = await fetch(
+      `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/black-forest-labs/flux-1-schnell`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        signal: AbortSignal.timeout(25_000),
+        body: JSON.stringify({
+          prompt: englishPrompt,
+          steps: 4,
+          width: 1024,
+          height: 768,
+        }),
+      }
+    );
 
     const data = await resp.json();
-    if (!resp.ok) {
-      return {
-        error:
-          data?.detail ||
-          data?.message ||
-          `Erro Flux fal.ai (${resp.status})`,
-      };
+    if (!resp.ok || !data?.success) {
+      const errMsg =
+        data?.errors?.[0]?.message ||
+        `Erro Cloudflare Workers AI (${resp.status})`;
+      return { error: errMsg };
     }
 
-    const imageUrl = data?.images?.[0]?.url;
-    if (typeof imageUrl === 'string' && imageUrl.startsWith('http')) {
-      return { url: imageUrl };
+    const base64 = data?.result?.image;
+    if (typeof base64 === 'string' && base64.length > 50) {
+      return { dataUrl: `data:image/jpeg;base64,${base64}` };
     }
-    return { error: 'Resposta sem URL de imagem do Flux.' };
+
+    return { error: 'Resposta sem imagem do Cloudflare Workers AI.' };
   } catch (err: unknown) {
     return {
       error:
-        err instanceof Error ? err.message : 'Timeout ao gerar imagem no Flux.',
+        err instanceof Error
+          ? err.message
+          : 'Timeout ao gerar imagem no Cloudflare.',
     };
   }
 }
@@ -741,7 +749,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    /* ---------------- 2. IMAGEM (Flux fal.ai) ---------------- */
+    /* ---------------- 2. IMAGEM (Cloudflare Workers AI Flux) ---------------- */
     const wantsImage =
       generateImage ||
       mode === 'Imagem' ||
@@ -780,30 +788,26 @@ export async function POST(req: NextRequest) {
         } catch {}
       }
 
-      const origin = req.nextUrl.origin;
-      const fluxImg = await generateFalFluxImage(englishPrompt);
+      const cfImg = await generateCloudflareFluxImage(englishPrompt);
 
-      if (!fluxImg.url) {
+      if (!cfImg.dataUrl) {
         return NextResponse.json({
-          reply: `Não consegui gerar a imagem no Flux agora: ${fluxImg.error}`,
+          reply: `Não consegui gerar a imagem agora: ${cfImg.error}`,
           conversationId: currentConvId,
-          modelUsed: 'fal-ai-flux',
+          modelUsed: 'cf-flux-1-schnell',
         });
       }
 
-      const imageUrl = fluxImg.url;
-      const downloadUrl = `${origin}/api/video?url=${encodeURIComponent(
-        fluxImg.url
-      )}&dl=1`;
-      const reply = `Imagem gerada (Flux): ${rawPrompt}`;
+      const imageUrl = cfImg.dataUrl;
+      const reply = `Imagem gerada: ${rawPrompt}`;
       const topicTitle = buildTopicTitle(`Imagem ${rawPrompt}`, reply);
 
       if (currentConvId && sb) {
         await sb.from('messages').insert({
           conversation_id: currentConvId,
           role: 'assistant',
-          content: `${reply}\n\n![imagem](${imageUrl})`,
-          model: 'fal-ai-flux',
+          content: reply,
+          model: 'cf-flux-1-schnell',
         });
         await sb
           .from('conversations')
@@ -815,9 +819,9 @@ export async function POST(req: NextRequest) {
         reply,
         topicTitle,
         imageUrl,
-        downloadUrl,
+        downloadUrl: imageUrl,
         conversationId: currentConvId,
-        modelUsed: 'fal-ai-flux',
+        modelUsed: 'cf-flux-1-schnell',
       });
     }
 
