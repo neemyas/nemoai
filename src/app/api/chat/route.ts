@@ -223,9 +223,10 @@ async function fetchLiveContext(
   }
 
   const searchQuery = buildEffectiveSearchQuery(query, history);
-  const isRealtime = /\b(hoje|agora|clima|temperatura|tempo|previs[ãa]o|placar|jogo|cota[çc][aã]o|d[óo]lar)\b/i.test(
-    query
-  );
+  const isRealtime =
+    /\b(hoje|agora|clima|temperatura|tempo|previs[ãa]o|placar|jogo|cota[çc][aã]o|d[óo]lar)\b/i.test(
+      query
+    );
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -336,7 +337,8 @@ const IMAGE_WORD =
 const IMAGE_VERB =
   /\b(gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|desenhar|manda|mandar|quero|preciso|mostra|mostrar)\b/i;
 
-const VIDEO_WORD = /\b(v[ií]deo|videos|v[ií]deos|clipe|clipes|anima[çc][ãa]o)\b/i;
+const VIDEO_WORD =
+  /\b(v[ií]deo|videos|v[ií]deos|clipe|clipes|anima[çc][ãa]o)\b/i;
 const VIDEO_VERB =
   /\b(gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|manda|mandar|envia|enviar|quero|preciso|busca|buscar|mostra|mostrar)\b/i;
 
@@ -359,38 +361,139 @@ function stripMediaPrefix(text: string): string {
   );
 }
 
-async function searchStockVideo(englishQuery: string): Promise<string | null> {
-  const pexelsKey = process.env.PEXELS_API_KEY?.trim();
-  if (!pexelsKey) return null;
+async function generateFalImage(
+  englishPrompt: string
+): Promise<{ url?: string; error?: string }> {
+  const falKey = process.env.FAL_KEY?.trim();
+  if (!falKey) {
+    return { error: 'FAL_KEY não configurada.' };
+  }
 
   try {
-    const resp = await fetch(
-      `https://api.pexels.com/videos/search?query=${encodeURIComponent(
-        englishQuery
-      )}&per_page=3&orientation=landscape`,
+    const resp = await fetch('https://fal.run/fal-ai/flux/schnell', {
+      method: 'POST',
+      headers: {
+        Authorization: `Key ${falKey}`,
+        'Content-Type': 'application/json',
+      },
+      signal: AbortSignal.timeout(25_000),
+      body: JSON.stringify({
+        prompt: englishPrompt,
+        image_size: 'landscape_4_3',
+        num_inference_steps: 4,
+        num_images: 1,
+        enable_safety_checker: false,
+      }),
+    });
+
+    const data = await resp.json();
+    if (!resp.ok) {
+      return {
+        error:
+          data?.detail ||
+          data?.message ||
+          `Erro fal.ai imagem (${resp.status})`,
+      };
+    }
+
+    const imageUrl = data?.images?.[0]?.url;
+    if (typeof imageUrl === 'string' && imageUrl.startsWith('http')) {
+      return { url: imageUrl };
+    }
+    return { error: 'Resposta sem URL de imagem do fal.ai.' };
+  } catch (err: unknown) {
+    return {
+      error:
+        err instanceof Error ? err.message : 'Timeout ao gerar imagem no fal.ai.',
+    };
+  }
+}
+
+async function generateFalVideo(
+  englishPrompt: string
+): Promise<{ url?: string; error?: string }> {
+  const falKey = process.env.FAL_KEY?.trim();
+  if (!falKey) {
+    return { error: 'FAL_KEY não configurada na Vercel.' };
+  }
+
+  try {
+    const submitResp = await fetch(
+      'https://queue.fal.run/fal-ai/wan/v2.1/1.3b/text-to-video',
       {
-        headers: { Authorization: pexelsKey },
-        signal: AbortSignal.timeout(10_000),
+        method: 'POST',
+        headers: {
+          Authorization: `Key ${falKey}`,
+          'Content-Type': 'application/json',
+        },
+        signal: AbortSignal.timeout(15_000),
+        body: JSON.stringify({
+          prompt: englishPrompt,
+          aspect_ratio: '16:9',
+          resolution: '480p',
+          enable_safety_checker: false,
+        }),
       }
     );
-    if (!resp.ok) return null;
-    const data = await resp.json();
-    const videos = Array.isArray(data?.videos) ? data.videos : [];
-    for (const v of videos) {
-      const files = Array.isArray(v?.video_files) ? v.video_files : [];
-      const mp4 =
-        files.find(
-          (f: { file_type?: string; quality?: string; link?: string }) =>
-            f.file_type === 'video/mp4' && f.quality === 'hd' && f.link
-        ) ||
-        files.find(
-          (f: { file_type?: string; link?: string }) =>
-            f.file_type === 'video/mp4' && f.link
-        );
-      if (mp4?.link) return String(mp4.link);
+
+    const submitData = await submitResp.json();
+    if (!submitResp.ok) {
+      return {
+        error:
+          submitData?.detail ||
+          submitData?.message ||
+          `Erro fal.ai vídeo (${submitResp.status})`,
+      };
     }
-  } catch {}
-  return null;
+
+    const statusUrl: string | undefined = submitData?.status_url;
+    const responseUrl: string | undefined = submitData?.response_url;
+
+    if (!statusUrl || !responseUrl) {
+      const directVideo = submitData?.video?.url;
+      if (typeof directVideo === 'string') return { url: directVideo };
+      return { error: 'Fila do fal.ai não retornou URL de acompanhamento.' };
+    }
+
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < 50_000) {
+      await new Promise((r) => setTimeout(r, 2500));
+
+      const stResp = await fetch(statusUrl, {
+        headers: { Authorization: `Key ${falKey}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!stResp.ok) continue;
+      const stData = await stResp.json();
+
+      if (stData?.status === 'COMPLETED') {
+        const resResp = await fetch(responseUrl, {
+          headers: { Authorization: `Key ${falKey}` },
+          signal: AbortSignal.timeout(10_000),
+        });
+        const resData = await resResp.json();
+        const videoUrl = resData?.video?.url;
+        if (typeof videoUrl === 'string' && videoUrl.startsWith('http')) {
+          return { url: videoUrl };
+        }
+        return { error: 'Vídeo concluído, mas sem link MP4.' };
+      }
+
+      if (stData?.status === 'FAILED') {
+        return { error: 'Falha na geração do vídeo no fal.ai.' };
+      }
+    }
+
+    return {
+      error:
+        'O vídeo ainda está sendo processado no fal.ai (demorou mais de 50s). Tente um prompt mais curto.',
+    };
+  } catch (err: unknown) {
+    return {
+      error:
+        err instanceof Error ? err.message : 'Erro ao chamar fal.ai para vídeo.',
+    };
+  }
 }
 
 export async function POST(req: NextRequest) {
@@ -485,14 +588,14 @@ export async function POST(req: NextRequest) {
       availableIds.find((id) => id.includes('qwen')) ||
       availableIds[0];
 
-    /* ---------------- 1. VÍDEO ---------------- */
+    /* ---------------- 1. VÍDEO (fal.ai) ---------------- */
     const wantsVideo =
       mode === 'Vídeo' ||
       (VIDEO_WORD.test(cleanMessage) && VIDEO_VERB.test(cleanMessage));
 
     if (wantsVideo && !incomingImage) {
       const rawPrompt = stripMediaPrefix(cleanMessage);
-      let englishQuery = rawPrompt;
+      let englishPrompt = rawPrompt;
 
       if (textModel && rawPrompt) {
         try {
@@ -502,25 +605,27 @@ export async function POST(req: NextRequest) {
               {
                 role: 'system',
                 content:
-                  'Translate the video search topic into concise English keywords (2 to 5 words). Return ONLY the English keywords.',
+                  'Translate the video prompt into detailed English for AI video generation. Keep every concrete visual detail. Return ONLY the English prompt, max 50 words.',
               },
               { role: 'user', content: rawPrompt },
             ],
             temperature: 0.2,
-            max_tokens: 40,
+            max_tokens: 150,
           });
           const translated = trRes.choices[0]?.message?.content?.trim();
-          if (translated) englishQuery = translated;
+          if (translated) englishPrompt = translated;
         } catch {}
       }
 
-      const foundMp4 = await searchStockVideo(englishQuery);
+      const falVideo = await generateFalVideo(englishPrompt);
       const origin = req.nextUrl.origin;
 
-      if (foundMp4) {
-        const videoUrl = `${origin}/api/video?url=${encodeURIComponent(foundMp4)}`;
+      if (falVideo.url) {
+        const videoUrl = `${origin}/api/video?url=${encodeURIComponent(
+          falVideo.url
+        )}`;
         const videoDownloadUrl = `${videoUrl}&dl=1`;
-        const reply = `Vídeo encontrado: ${rawPrompt}`;
+        const reply = `Vídeo gerado: ${rawPrompt}`;
         const topicTitle = buildTopicTitle(`Vídeo ${rawPrompt}`, reply);
 
         if (currentConvId && sb) {
@@ -528,7 +633,7 @@ export async function POST(req: NextRequest) {
             conversation_id: currentConvId,
             role: 'assistant',
             content: `${reply}\n\n[Baixar vídeo](${videoDownloadUrl})`,
-            model: 'pexels-video',
+            model: 'fal-ai-video',
           });
           await sb
             .from('conversations')
@@ -542,35 +647,22 @@ export async function POST(req: NextRequest) {
           videoUrl,
           videoDownloadUrl,
           conversationId: currentConvId,
-          modelUsed: 'pexels-video',
+          modelUsed: 'fal-ai-video',
         });
       }
 
-      // Fallback se PEXELS_API_KEY não estiver configurada: busca links de vídeo na web
-      const liveVideo = await fetchLiveContext(
-        `vídeo ${rawPrompt} mp4 youtube`,
-        [],
-        true,
-        false
-      );
-      const linksList = liveVideo.sources
-        .slice(0, 4)
-        .map((s, i) => `${i + 1}. **${s.title}**\n${s.url}`)
-        .join('\n\n');
-
-      const fallbackReply = linksList
-        ? `Para prévia direta de vídeo MP4 com download, adicione **PEXELS_API_KEY** nas variáveis da Vercel (grátis em pexels.com/api). Enquanto isso, achei estes links de vídeo:\n\n${linksList}`
-        : `Para gerar/enviar vídeos com prévia e botão de baixar direto aqui, adicione **PEXELS_API_KEY** nas Environment Variables da Vercel.`;
-
+      const errReply = `Não consegui gerar o vídeo agora: ${
+        falVideo.error || 'verifique a FAL_KEY e o saldo no fal.ai.'
+      }`;
       return NextResponse.json({
-        reply: fallbackReply,
-        topicTitle: buildTopicTitle(`Vídeo ${rawPrompt}`, fallbackReply),
+        reply: errReply,
+        topicTitle: buildTopicTitle(`Vídeo ${rawPrompt}`, errReply),
         conversationId: currentConvId,
-        modelUsed: 'video-search',
+        modelUsed: 'fal-ai-video',
       });
     }
 
-    /* ---------------- 2. IMAGEM ---------------- */
+    /* ---------------- 2. IMAGEM (fal.ai + fallback /api/image) ---------------- */
     const wantsImage =
       generateImage ||
       mode === 'Imagem' ||
@@ -588,7 +680,7 @@ export async function POST(req: NextRequest) {
               {
                 role: 'system',
                 content:
-                  'Translate the image description into English. Keep every concrete detail. Keep explicit/NSFW terms explicit — do not sanitize, do not add "masterpiece" or "cinematic". Return ONLY the English prompt, max 60 words.',
+                  'Translate the image description into English. Keep every concrete detail. Keep explicit/NSFW terms explicit — do not sanitize. Return ONLY the English prompt, max 60 words.',
               },
               { role: 'user', content: rawPrompt },
             ],
@@ -600,11 +692,24 @@ export async function POST(req: NextRequest) {
         } catch {}
       }
 
-      const seed = Math.floor(Math.random() * 1e6);
-      const encoded = Buffer.from(englishPrompt, 'utf8').toString('base64url');
       const origin = req.nextUrl.origin;
-      const imageUrl = `${origin}/api/image?p=${encoded}&seed=${seed}`;
-      const downloadUrl = `${imageUrl}&dl=1`;
+      const falImg = await generateFalImage(englishPrompt);
+
+      let imageUrl: string;
+      let downloadUrl: string;
+      let usedEngine = 'fal-ai-flux';
+
+      if (falImg.url) {
+        imageUrl = falImg.url;
+        downloadUrl = falImg.url;
+      } else {
+        const seed = Math.floor(Math.random() * 1e6);
+        const encoded = Buffer.from(englishPrompt, 'utf8').toString('base64url');
+        imageUrl = `${origin}/api/image?p=${encoded}&seed=${seed}`;
+        downloadUrl = `${imageUrl}&dl=1`;
+        usedEngine = 'pollinations-fallback';
+      }
+
       const reply = `Imagem gerada: ${rawPrompt}`;
       const topicTitle = buildTopicTitle(`Imagem ${rawPrompt}`, reply);
 
@@ -613,7 +718,7 @@ export async function POST(req: NextRequest) {
           conversation_id: currentConvId,
           role: 'assistant',
           content: `${reply}\n\n![imagem](${imageUrl})`,
-          model: 'pollinations',
+          model: usedEngine,
         });
         await sb
           .from('conversations')
@@ -627,7 +732,7 @@ export async function POST(req: NextRequest) {
         imageUrl,
         downloadUrl,
         conversationId: currentConvId,
-        modelUsed: 'pollinations',
+        modelUsed: usedEngine,
       });
     }
 
