@@ -25,7 +25,11 @@ import {
   Mic,
   Square,
   Video,
+  Crown,
+  Check,
+  Copy,
 } from 'lucide-react';
+import { PLANS, PlanId } from '@/lib/plans';
 
 type UserAccount = {
   id: string;
@@ -293,6 +297,19 @@ export default function NemoAIPage() {
   const [authError, setAuthError] = useState('');
   const [googleLoading, setGoogleLoading] = useState(false);
 
+  const [currentPlan, setCurrentPlan] = useState<PlanId>('free');
+  const [plansModalOpen, setPlansModalOpen] = useState(false);
+  const [checkoutLoading, setCheckoutLoading] = useState(false);
+  const [checkoutError, setCheckoutError] = useState('');
+  const [pixData, setPixData] = useState<{
+    paymentId: string;
+    qrCode: string;
+    qrCodeBase64: string;
+    amount: number;
+    planName: string;
+  } | null>(null);
+  const [copiedPix, setCopiedPix] = useState(false);
+
   const [memoryActive, setMemoryActive] = useState<boolean>(true);
   const [memoryNotes, setMemoryNotes] = useState<string[]>([]);
   const [attachedFile, setAttachedFile] = useState<AttachedFile | null>(null);
@@ -434,6 +451,19 @@ export default function NemoAIPage() {
     };
   }, []);
 
+  async function refreshUserPlan(userId: string) {
+    try {
+      const res = await fetch(`/api/plan?userId=${encodeURIComponent(userId)}`, {
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.plan && PLANS[data.plan as PlanId]) {
+        setCurrentPlan(data.plan as PlanId);
+      }
+    } catch {}
+  }
+
   useEffect(() => {
     if (!currentUser) {
       setConversations([]);
@@ -441,8 +471,11 @@ export default function NemoAIPage() {
       setCurrentConvId(null);
       setMessages([]);
       setMemoryNotes([]);
+      setCurrentPlan('free');
       return;
     }
+
+    refreshUserPlan(currentUser.id);
 
     let excludedIds: string[] = [];
     try {
@@ -485,8 +518,58 @@ export default function NemoAIPage() {
   }, [currentUser]);
 
   useEffect(() => {
+    if (!pixData || !currentUser) return;
+    const interval = setInterval(async () => {
+      try {
+        const res = await fetch(
+          `/api/plan?userId=${encodeURIComponent(currentUser.id)}`,
+          { cache: 'no-store' }
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data?.plan && data.plan !== 'free' && data.plan !== currentPlan) {
+          setCurrentPlan(data.plan as PlanId);
+          setPixData(null);
+          setPlansModalOpen(false);
+        }
+      } catch {}
+    }, 4000);
+
+    return () => clearInterval(interval);
+  }, [pixData, currentUser, currentPlan]);
+
+  useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading, transcribing]);
+
+  async function handleStartCheckout(planId: PlanId) {
+    if (!currentUser || planId === 'free') return;
+    setCheckoutError('');
+    setCheckoutLoading(true);
+    setPixData(null);
+
+    try {
+      const res = await fetch('/api/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: currentUser.id,
+          email: currentUser.email,
+          planId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.qrCode) {
+        setCheckoutError(data?.error || 'Não foi possível gerar o Pix agora.');
+      } else {
+        setPixData(data);
+      }
+    } catch {
+      setCheckoutError('Erro de conexão ao gerar cobrança Pix.');
+    } finally {
+      setCheckoutLoading(false);
+    }
+  }
 
   function persistAccounts(next: UserAccount[]) {
     setAccounts(next);
@@ -1028,6 +1111,10 @@ export default function NemoAIPage() {
 
       const data = await res.json();
 
+      if (data?.requiresUpgrade) {
+        setPlansModalOpen(true);
+      }
+
       generatedImageSrc =
         data?.imageUrl ||
         data?.image ||
@@ -1061,13 +1148,7 @@ export default function NemoAIPage() {
             : data?.error) ||
         'Sem resposta.';
 
-      const cleanReply = String(rawReply).includes(
-        'invalid input syntax for type uuid'
-      )
-        ? 'Resposta recebida, mas o ID da conversa no banco estava em formato inválido. Tente enviar novamente.'
-        : String(rawReply);
-
-      replyText = cleanReply;
+      replyText = String(rawReply);
       if (isUuid(data?.conversationId)) {
         returnedConvId = data.conversationId;
       }
@@ -1350,6 +1431,158 @@ export default function NemoAIPage() {
         />
       )}
 
+      {plansModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3 overflow-y-auto">
+          <div className="w-full max-w-4xl rounded-2xl border border-zinc-800 bg-zinc-900 p-4 sm:p-6 space-y-5 my-auto">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Crown className="w-5 h-5 text-amber-400" />
+                <h2 className="text-base sm:text-lg font-semibold text-white">
+                  Planos NemoAI — Mais imagens HD e vídeos
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPlansModalOpen(false);
+                  setPixData(null);
+                  setCheckoutError('');
+                }}
+                className="p-1.5 rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {pixData ? (
+              <div className="rounded-xl border border-emerald-500/40 bg-zinc-950 p-4 sm:p-6 flex flex-col items-center text-center space-y-4">
+                <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+                  Pagamento Pix Instantâneo
+                </span>
+                <h3 className="text-base font-semibold text-white">
+                  {pixData.planName} — R${' '}
+                  {pixData.amount.toFixed(2).replace('.', ',')}
+                </h3>
+                {pixData.qrCodeBase64 && (
+                  <img
+                    src={`data:image/png;base64,${pixData.qrCodeBase64}`}
+                    alt="QR Code Pix"
+                    className="w-48 h-48 rounded-xl bg-white p-2"
+                  />
+                )}
+                <p className="text-xs text-zinc-400 max-w-md">
+                  Escaneie o QR Code ou copie o código Pix abaixo. Assim que o
+                  pagamento cair, seu plano é ativado automaticamente.
+                </p>
+                <div className="w-full max-w-md flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={pixData.qrCode}
+                    className="flex-1 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-200 outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(pixData.qrCode);
+                      setCopiedPix(true);
+                      setTimeout(() => setCopiedPix(false), 2500);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 px-3 py-2 text-xs font-semibold transition"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>{copiedPix ? 'Copiado!' : 'Copiar'}</span>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPixData(null)}
+                  className="text-xs text-zinc-400 hover:text-zinc-200"
+                >
+                  Voltar para os planos
+                </button>
+              </div>
+            ) : (
+              <>
+                {checkoutError && (
+                  <p className="text-xs text-red-400 bg-red-950/40 border border-red-900/50 rounded-lg px-3 py-2">
+                    {checkoutError}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {(Object.keys(PLANS) as PlanId[]).map((pid) => {
+                    const p = PLANS[pid];
+                    const isCurrent = currentPlan === pid;
+                    return (
+                      <div
+                        key={pid}
+                        className={`rounded-xl border p-4 flex flex-col justify-between space-y-4 ${
+                          p.highlight
+                            ? 'border-emerald-500 bg-zinc-950'
+                            : 'border-zinc-800 bg-zinc-950/70'
+                        }`}
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-semibold text-sm text-white">
+                              {p.name}
+                            </span>
+                            {p.highlight && (
+                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">
+                                Mais escolhido
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xl font-bold text-emerald-400">
+                            {p.priceLabel}
+                          </div>
+                          <p className="text-xs text-zinc-400">{p.description}</p>
+                          <ul className="space-y-1.5 pt-2">
+                            {p.features.map((feat, fIdx) => (
+                              <li
+                                key={fIdx}
+                                className="flex items-start gap-1.5 text-xs text-zinc-200"
+                              >
+                                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                                <span>{feat}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={
+                            isCurrent || pid === 'free' || checkoutLoading
+                          }
+                          onClick={() => handleStartCheckout(pid)}
+                          className={`w-full rounded-lg py-2 text-xs font-semibold transition ${
+                            isCurrent
+                              ? 'bg-zinc-800 text-zinc-400 cursor-default'
+                              : pid === 'free'
+                                ? 'bg-zinc-900 text-zinc-500 cursor-default'
+                                : 'bg-emerald-500 hover:bg-emerald-400 text-zinc-950'
+                          }`}
+                        >
+                          {isCurrent
+                            ? 'Plano atual'
+                            : pid === 'free'
+                              ? 'Incluso'
+                              : checkoutLoading
+                                ? 'Gerando Pix...'
+                                : 'Assinar via Pix'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       <aside
         className={`fixed md:static inset-y-0 left-0 z-30 w-64 shrink-0 bg-zinc-900 border-r border-zinc-800 flex flex-col min-h-0 transition-transform duration-200 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
@@ -1389,6 +1622,22 @@ export default function NemoAIPage() {
           >
             <Plus className="w-4 h-4" />
             <span>Nova conversa</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSidebarOpen(false);
+              setPlansModalOpen(true);
+            }}
+            className="w-full flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500/20 to-emerald-500/20 border border-amber-500/40 hover:border-amber-400 text-amber-200 px-3 py-2 text-xs font-semibold transition"
+          >
+            <Crown className="w-4 h-4 text-amber-400" />
+            <span>
+              {currentPlan === 'free'
+                ? 'Fazer upgrade (Planos)'
+                : `Plano ${PLANS[currentPlan].name}`}
+            </span>
           </button>
 
           {conversations.length > 0 && (
@@ -1460,11 +1709,11 @@ export default function NemoAIPage() {
           </div>
 
           <div className="flex items-center justify-between gap-2 text-xs text-zinc-400">
-            <span>Modo: {mode}</span>
+            <span>Plano: {PLANS[currentPlan].name}</span>
             <span
               className={memoryActive ? 'text-emerald-400' : 'text-zinc-500'}
             >
-              {memoryActive ? 'Memória eterna ON' : 'Memória OFF'}
+              {memoryActive ? 'Memória ON' : 'Memória OFF'}
             </span>
           </div>
         </div>
@@ -1486,6 +1735,17 @@ export default function NemoAIPage() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPlansModalOpen(true)}
+              className="flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 transition"
+            >
+              <Crown className="w-3.5 h-3.5 text-amber-400" />
+              <span>
+                {currentPlan === 'free' ? 'Upgrade' : PLANS[currentPlan].name}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={toggleMemory}
@@ -1522,8 +1782,8 @@ export default function NemoAIPage() {
                   Como posso ajudar hoje?
                 </h2>
                 <p className="text-xs text-zinc-400">
-                  Digite, envie uma imagem/arquivo ou toque no microfone para
-                  falar.
+                  Digite, gere imagens em HD com Flux, crie vídeos ou toque no
+                  microfone para falar.
                 </p>
               </div>
             )}
@@ -1711,9 +1971,9 @@ export default function NemoAIPage() {
                 recording
                   ? 'Gravando áudio... toque no quadrado para enviar'
                   : mode === 'Imagem'
-                    ? 'Descreva a imagem que deseja gerar...'
+                    ? 'Descreva a imagem em HD que deseja gerar...'
                     : mode === 'Vídeo'
-                      ? 'Digite o tema do vídeo que você quer...'
+                      ? 'Descreva o vídeo que deseja gerar...'
                       : 'Digite ou grave um áudio para o NemoAI...'
               }
               className="flex-1 min-w-0 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-emerald-400"
