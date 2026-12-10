@@ -32,7 +32,6 @@ export async function POST(req: NextRequest) {
         ? String(email).trim()
         : 'cliente@nemoai.app';
 
-    /* ---- OPÇÃO 1: ASSINATURA MENSAL NO CARTÃO DE CRÉDITO ---- */
     if (method === 'card') {
       const subResp = await fetch('https://api.mercadopago.com/preapproval', {
         method: 'POST',
@@ -76,7 +75,6 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    /* ---- OPÇÃO 2: PIX AVULSO (30 DIAS) ---- */
     const idempotencyKey = `nemoai_${userId}_${selected.id}_${Date.now()}`;
     const mpResp = await fetch('https://api.mercadopago.com/v1/payments', {
       method: 'POST',
@@ -129,4 +127,3 @@ export async function POST(req: NextRequest) {
     );
   }
 }
-
