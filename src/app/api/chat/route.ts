@@ -455,8 +455,6 @@ async function generateCloudflareFluxImage(
         body: JSON.stringify({
           prompt: englishPrompt,
           steps: 4,
-          width: 1024,
-          height: 768,
         }),
       }
     );
