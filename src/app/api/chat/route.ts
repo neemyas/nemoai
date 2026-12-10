@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import Groq from 'groq-sdk';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { PLANS, PlanId } from '@/lib/plans';
 
 interface ChatMessageItem {
   role: 'system' | 'user' | 'assistant';
@@ -42,9 +43,78 @@ function isUuid(value: string | null | undefined): boolean {
   );
 }
 
+async function checkAndConsumeQuota(
+  sb: SupabaseClient | null,
+  userId: string | undefined,
+  email: string | undefined,
+  kind: 'image' | 'video'
+): Promise<{
+  allowed: boolean;
+  planId: PlanId;
+  reason?: string;
+}> {
+  if (!sb || !userId) {
+    return { allowed: true, planId: 'free' };
+  }
+
+  const today = new Date().toISOString().slice(0, 10);
+  const { data } = await sb
+    .from('user_plans')
+    .select('*')
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  let planId: PlanId = (data?.plan as PlanId) || 'free';
+  if (
+    planId !== 'free' &&
+    data?.expires_at &&
+    new Date(data.expires_at).getTime() < Date.now()
+  ) {
+    planId = 'free';
+  }
+
+  const planCfg = PLANS[planId] || PLANS.free;
+  const isSameDay = data?.usage_date === today;
+  const imagesToday = isSameDay ? Number(data?.images_today || 0) : 0;
+  const videosToday = isSameDay ? Number(data?.videos_today || 0) : 0;
+
+  if (kind === 'image' && imagesToday >= planCfg.imagesPerDay) {
+    return {
+      allowed: false,
+      planId,
+      reason: `Você atingiu o limite de ${planCfg.imagesPerDay} imagens/dia do plano ${planCfg.name}. Faça upgrade para liberar mais imagens em HD.`,
+    };
+  }
+
+  if (kind === 'video' && videosToday >= planCfg.videosPerDay) {
+    return {
+      allowed: false,
+      planId,
+      reason:
+        planCfg.videosPerDay === 0
+          ? `A geração de vídeos está disponível a partir do plano NemoAI Pro (R$ 19,90/mês).`
+          : `Você atingiu o limite de ${planCfg.videosPerDay} vídeos/dia do plano ${planCfg.name}.`,
+    };
+  }
+
+  await sb.from('user_plans').upsert({
+    user_id: userId,
+    email: email || data?.email || null,
+    plan: planId,
+    status: 'active',
+    expires_at: planId === 'free' ? null : data?.expires_at || null,
+    images_today: kind === 'image' ? imagesToday + 1 : imagesToday,
+    videos_today: kind === 'video' ? videosToday + 1 : videosToday,
+    usage_date: today,
+    updated_at: new Date().toISOString(),
+  });
+
+  return { allowed: true, planId };
+}
+
 function buildTopicTitle(userMsg: string, assistantReply: string): string {
   const cleanedUser = userMsg
-    .replace(/\[(?:Imagem|Arquivo)[^\]]*\]/gi, ' ')
+    .replace(/\[(?:Imagem\vert{}Arquivo)[^\]]*\]/gi, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
@@ -298,9 +368,7 @@ async function fetchLiveContext(
         usedSearch: results.length > 0,
         sources,
       };
-    } catch {
-      // tenta novamente
-    }
+    } catch {}
   }
 
   return {
@@ -361,12 +429,12 @@ function stripMediaPrefix(text: string): string {
   );
 }
 
-async function generateFalImage(
+async function generateFalFluxImage(
   englishPrompt: string
 ): Promise<{ url?: string; error?: string }> {
   const falKey = process.env.FAL_KEY?.trim();
   if (!falKey) {
-    return { error: 'FAL_KEY não configurada.' };
+    return { error: 'FAL_KEY não configurada na Vercel.' };
   }
 
   try {
@@ -392,7 +460,7 @@ async function generateFalImage(
         error:
           data?.detail ||
           data?.message ||
-          `Erro fal.ai imagem (${resp.status})`,
+          `Erro Flux fal.ai (${resp.status})`,
       };
     }
 
@@ -400,11 +468,11 @@ async function generateFalImage(
     if (typeof imageUrl === 'string' && imageUrl.startsWith('http')) {
       return { url: imageUrl };
     }
-    return { error: 'Resposta sem URL de imagem do fal.ai.' };
+    return { error: 'Resposta sem URL de imagem do Flux.' };
   } catch (err: unknown) {
     return {
       error:
-        err instanceof Error ? err.message : 'Timeout ao gerar imagem no fal.ai.',
+        err instanceof Error ? err.message : 'Timeout ao gerar imagem no Flux.',
     };
   }
 }
@@ -486,7 +554,7 @@ async function generateFalVideo(
 
     return {
       error:
-        'O vídeo ainda está sendo processado no fal.ai (demorou mais de 50s). Tente um prompt mais curto.',
+        'O vídeo demorou mais de 50s no fal.ai. Tente um prompt mais curto.',
     };
   } catch (err: unknown) {
     return {
@@ -507,6 +575,8 @@ export async function POST(req: NextRequest) {
         : undefined;
     const userId: string | undefined =
       typeof body?.userId === 'string' ? body.userId : undefined;
+    const userEmail: string | undefined =
+      typeof body?.userEmail === 'string' ? body.userEmail : undefined;
     const model: string | undefined =
       typeof body?.model === 'string' ? body.model : undefined;
     const mode: string | undefined =
@@ -588,12 +658,21 @@ export async function POST(req: NextRequest) {
       availableIds.find((id) => id.includes('qwen')) ||
       availableIds[0];
 
-    /* ---------------- 1. VÍDEO (fal.ai) ---------------- */
+    /* ---------------- 1. VÍDEO (fal.ai Wan 2.1) ---------------- */
     const wantsVideo =
       mode === 'Vídeo' ||
       (VIDEO_WORD.test(cleanMessage) && VIDEO_VERB.test(cleanMessage));
 
     if (wantsVideo && !incomingImage) {
+      const quota = await checkAndConsumeQuota(sb, userId, userEmail, 'video');
+      if (!quota.allowed) {
+        return NextResponse.json({
+          reply: quota.reason,
+          requiresUpgrade: true,
+          conversationId: currentConvId,
+        });
+      }
+
       const rawPrompt = stripMediaPrefix(cleanMessage);
       let englishPrompt = rawPrompt;
 
@@ -662,13 +741,22 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    /* ---------------- 2. IMAGEM (fal.ai + fallback /api/image) ---------------- */
+    /* ---------------- 2. IMAGEM (Flux fal.ai) ---------------- */
     const wantsImage =
       generateImage ||
       mode === 'Imagem' ||
       (IMAGE_WORD.test(cleanMessage) && IMAGE_VERB.test(cleanMessage));
 
     if (wantsImage && !incomingImage) {
+      const quota = await checkAndConsumeQuota(sb, userId, userEmail, 'image');
+      if (!quota.allowed) {
+        return NextResponse.json({
+          reply: quota.reason,
+          requiresUpgrade: true,
+          conversationId: currentConvId,
+        });
+      }
+
       const rawPrompt = stripMediaPrefix(cleanMessage);
       let englishPrompt = rawPrompt;
 
@@ -680,7 +768,7 @@ export async function POST(req: NextRequest) {
               {
                 role: 'system',
                 content:
-                  'Translate the image description into English. Keep every concrete detail. Keep explicit/NSFW terms explicit — do not sanitize. Return ONLY the English prompt, max 60 words.',
+                  'Translate the image description into English for Flux image generation. Keep every concrete detail. Keep explicit/NSFW terms explicit — do not sanitize. Return ONLY the English prompt, max 60 words.',
               },
               { role: 'user', content: rawPrompt },
             ],
@@ -693,24 +781,21 @@ export async function POST(req: NextRequest) {
       }
 
       const origin = req.nextUrl.origin;
-      const falImg = await generateFalImage(englishPrompt);
+      const fluxImg = await generateFalFluxImage(englishPrompt);
 
-      let imageUrl: string;
-      let downloadUrl: string;
-      let usedEngine = 'fal-ai-flux';
-
-      if (falImg.url) {
-        imageUrl = falImg.url;
-        downloadUrl = falImg.url;
-      } else {
-        const seed = Math.floor(Math.random() * 1e6);
-        const encoded = Buffer.from(englishPrompt, 'utf8').toString('base64url');
-        imageUrl = `${origin}/api/image?p=${encoded}&seed=${seed}`;
-        downloadUrl = `${imageUrl}&dl=1`;
-        usedEngine = 'pollinations-fallback';
+      if (!fluxImg.url) {
+        return NextResponse.json({
+          reply: `Não consegui gerar a imagem no Flux agora: ${fluxImg.error}`,
+          conversationId: currentConvId,
+          modelUsed: 'fal-ai-flux',
+        });
       }
 
-      const reply = `Imagem gerada: ${rawPrompt}`;
+      const imageUrl = fluxImg.url;
+      const downloadUrl = `${origin}/api/video?url=${encodeURIComponent(
+        fluxImg.url
+      )}&dl=1`;
+      const reply = `Imagem gerada (Flux): ${rawPrompt}`;
       const topicTitle = buildTopicTitle(`Imagem ${rawPrompt}`, reply);
 
       if (currentConvId && sb) {
@@ -718,7 +803,7 @@ export async function POST(req: NextRequest) {
           conversation_id: currentConvId,
           role: 'assistant',
           content: `${reply}\n\n![imagem](${imageUrl})`,
-          model: usedEngine,
+          model: 'fal-ai-flux',
         });
         await sb
           .from('conversations')
@@ -732,7 +817,7 @@ export async function POST(req: NextRequest) {
         imageUrl,
         downloadUrl,
         conversationId: currentConvId,
-        modelUsed: usedEngine,
+        modelUsed: 'fal-ai-flux',
       });
     }
 
