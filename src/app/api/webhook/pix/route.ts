@@ -10,7 +10,6 @@ const supabase = createClient(
 
 function parseExternalRef(ref: string): { userId?: string; plan?: string } {
   const parts = ref.split('|');
-  // Suporta "nemoai|userId|plan" e "userId|plan"
   if (parts[0] === 'nemoai' && parts.length >= 3) {
     return { userId: parts[1], plan: parts[2] };
   }
@@ -70,7 +69,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ received: true });
     }
 
-    /* ---- 1. ASSINATURA RECORRENTE (CARTÃO) ---- */
     if (String(topic).includes('preapproval')) {
       const subResp = await fetch(
         `https://api.mercadopago.com/preapproval/${resourceId}`,
@@ -105,7 +103,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ received: true });
     }
 
-    /* ---- 2. PAGAMENTO (PIX OU COBRANÇA MENSAL DO CARTÃO) ---- */
     const payResp = await fetch(
       `https://api.mercadopago.com/v1/payments/${resourceId}`,
       {
@@ -144,4 +141,3 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ received: true });
   }
 }
-
