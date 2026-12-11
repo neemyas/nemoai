@@ -584,7 +584,7 @@ async function runSingleHordeModelAttempt(
   apiKey: string,
   nsfw: boolean,
   incomingImage?: string | null,
-  maxWaitMs = 14_000
+  maxWaitMs = 12_000
 ): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
   const bodyPayload: Record<string, unknown> = {
     prompt: fullPrompt,
@@ -628,7 +628,7 @@ async function runSingleHordeModelAttempt(
           'Client-Agent': 'NemoAI:1.0:nemoai-two.vercel.app',
           'Content-Type': 'application/json',
         },
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(9_000),
         body: JSON.stringify(bodyPayload),
       }
     );
@@ -773,7 +773,7 @@ async function generateAiHordeImage(
 
   for (let i = 0; i < modelsToTry.length; i++) {
     const modelName = modelsToTry[i];
-    const waitBudget = modelsToTry.length === 1 ? 22_000 : i === 0 ? 15_000 : 14_000;
+    const waitBudget = modelsToTry.length === 1 ? 16_000 : 11_000;
     const attemptRes = await runSingleHordeModelAttempt(
       modelName,
       fullPrompt,
@@ -795,6 +795,156 @@ async function generateAiHordeImage(
       lastResult.error ||
       'A fila gratuita do AI Horde está cheia agora. Tente novamente em instantes.',
   };
+}
+
+async function generateNovitaImage(
+  englishPrompt: string,
+  options: {
+    nsfw: boolean;
+    incomingImage?: string | null;
+  }
+): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
+  const apiKey = process.env.NOVITA_API_KEY?.trim();
+  const modelName =
+    process.env.NOVITA_IMAGE_MODEL?.trim() ||
+    'realisticVisionV51_v51VAE_94301.safetensors';
+
+  if (!apiKey) {
+    return {
+      modelUsed: `novita:${modelName}`,
+      error: 'NOVITA_API_KEY não configurada na Vercel.',
+    };
+  }
+
+  const { nsfw, incomingImage } = options;
+  const endpoint = incomingImage
+    ? 'https://api.novita.ai/v3/async/img2img'
+    : 'https://api.novita.ai/v3/async/txt2img';
+
+  const negativePrompt =
+    'scene, full body, bottle, cartoon, anime, 3d render, painting, text, watermark, blurry, lowres, extra limbs, bad anatomy, deformed';
+
+  const requestPayload: Record<string, unknown> = {
+    extra: {
+      response_image_type: 'webp',
+      enable_nsfw_detection: false,
+      nsfw_detection_level: 0,
+    },
+    request: {
+      model_name: modelName,
+      prompt: `${englishPrompt}, raw candid photography, detailed skin texture, soft natural lighting, 85mm lens, shallow depth of field, photorealistic, sharp focus`,
+      negative_prompt: negativePrompt,
+      width: 512,
+      height: 512,
+      image_num: 1,
+      steps: nsfw || incomingImage ? 26 : 20,
+      guidance_scale: 7,
+      sampler_name: 'Euler a',
+      seed: -1,
+      ...(incomingImage
+        ? {
+            image_base64: stripDataUrlPrefix(incomingImage),
+            strength: 0.62,
+          }
+        : {}),
+    },
+  };
+
+  try {
+    const submitResp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      signal: AbortSignal.timeout(10_000),
+      body: JSON.stringify(requestPayload),
+    });
+
+    const submitData = await submitResp.json().catch(() => ({}));
+    const taskId =
+      typeof submitData?.task_id === 'string' ? submitData.task_id : undefined;
+
+    if (!submitResp.ok || !taskId) {
+      return {
+        modelUsed: `novita:${modelName}`,
+        error:
+          submitData?.message ||
+          submitData?.reason ||
+          `Erro na API da Novita (HTTP ${submitResp.status})`,
+      };
+    }
+
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < 22_000) {
+      await new Promise((r) => setTimeout(r, 1500));
+
+      const pollResp = await fetch(
+        `https://api.novita.ai/v3/async/task-result?task_id=${encodeURIComponent(
+          taskId
+        )}`,
+        {
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+          },
+          signal: AbortSignal.timeout(8_000),
+        }
+      );
+
+      if (!pollResp.ok) continue;
+      const pollData = await pollResp.json().catch(() => ({}));
+      const status = pollData?.task?.status;
+
+      if (status === 'TASK_STATUS_SUCCEED') {
+        const imgUrl = Array.isArray(pollData?.images)
+          ? pollData.images[0]?.image_url
+          : undefined;
+        if (typeof imgUrl === 'string' && imgUrl.startsWith('http')) {
+          const fileResp = await fetch(imgUrl, {
+            signal: AbortSignal.timeout(8_000),
+          });
+          if (fileResp.ok) {
+            const contentType =
+              fileResp.headers.get('content-type') || 'image/webp';
+            const buf = Buffer.from(await fileResp.arrayBuffer());
+            return {
+              dataUrl: `data:${contentType};base64,${buf.toString('base64')}`,
+              modelUsed: `novita:${modelName}`,
+            };
+          }
+          return {
+            dataUrl: imgUrl,
+            modelUsed: `novita:${modelName}`,
+          };
+        }
+        return {
+          modelUsed: `novita:${modelName}`,
+          error: 'Novita concluiu sem retornar URL da imagem.',
+        };
+      }
+
+      if (status === 'TASK_STATUS_FAILED') {
+        return {
+          modelUsed: `novita:${modelName}`,
+          error:
+            pollData?.task?.reason || 'Falha ao gerar imagem na Novita AI.',
+        };
+      }
+    }
+
+    return {
+      modelUsed: `novita:${modelName}`,
+      error: 'A Novita AI demorou mais de 22s para responder.',
+    };
+  } catch (err: unknown) {
+    return {
+      modelUsed: `novita:${modelName}`,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao conectar com a Novita AI.',
+    };
+  }
 }
 
 async function describeAttachedPhotoForEdit(
@@ -1186,7 +1336,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO (Roteamento Rápido SFW vs AI Horde img2img/NSFW) ---------------- */
+    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO (SFW: Cloudflare -> Novita -> Horde | NSFW/img2img: Horde -> Novita) ---------------- */
     const cleanNoTag = cleanMessage
       .replace(/\[Imagem anexada:[^\]]*\]/gi, '')
       .trim();
@@ -1271,8 +1421,8 @@ export async function POST(req: NextRequest) {
       let providerUsed = 'aihorde';
       let lastError: string | undefined;
 
-      // 1) Se for imagem comum do zero (sem foto anexada e sem conteúdo adulto), tenta Cloudflare Flux (~3s) primeiro
       if (!incomingImage && !nsfwNeeded) {
+        // 1ª opção SFW: Cloudflare Flux (~3s)
         const cfImg = await generateCloudflareFluxImage(englishPrompt);
         providerUsed = 'cf-flux-1-schnell';
         if (cfImg.dataUrl) {
@@ -1280,10 +1430,36 @@ export async function POST(req: NextRequest) {
         } else {
           lastError = cfImg.error;
         }
-      }
 
-      // 2) Se tiver foto anexada (img2img), for conteúdo adulto, ou o Cloudflare não gerou, usa AI Horde
-      if (!finalImageUrl) {
+        // 2ª opção SFW: Novita AI
+        if (!finalImageUrl && process.env.NOVITA_API_KEY?.trim()) {
+          const novitaRes = await generateNovitaImage(englishPrompt, {
+            nsfw: false,
+            incomingImage: null,
+          });
+          providerUsed = novitaRes.modelUsed;
+          if (novitaRes.dataUrl) {
+            finalImageUrl = novitaRes.dataUrl;
+          } else {
+            lastError = novitaRes.error || lastError;
+          }
+        }
+
+        // 3ª opção SFW: AI Horde
+        if (!finalImageUrl) {
+          const hordeRes = await generateAiHordeImage(englishPrompt, {
+            nsfw: false,
+            incomingImage: null,
+          });
+          providerUsed = hordeRes.modelUsed;
+          if (hordeRes.dataUrl) {
+            finalImageUrl = hordeRes.dataUrl;
+          } else {
+            lastError = hordeRes.error || lastError;
+          }
+        }
+      } else {
+        // 1ª opção NSFW ou img2img: AI Horde (2 modelos fotorrealistas)
         const hordeRes = await generateAiHordeImage(englishPrompt, {
           nsfw: nsfwNeeded,
           incomingImage,
@@ -1292,7 +1468,21 @@ export async function POST(req: NextRequest) {
         if (hordeRes.dataUrl) {
           finalImageUrl = hordeRes.dataUrl;
         } else {
-          lastError = hordeRes.error || lastError;
+          lastError = hordeRes.error;
+        }
+
+        // 2ª opção NSFW ou img2img: Novita AI
+        if (!finalImageUrl && process.env.NOVITA_API_KEY?.trim()) {
+          const novitaRes = await generateNovitaImage(englishPrompt, {
+            nsfw: nsfwNeeded,
+            incomingImage,
+          });
+          providerUsed = novitaRes.modelUsed;
+          if (novitaRes.dataUrl) {
+            finalImageUrl = novitaRes.dataUrl;
+          } else {
+            lastError = novitaRes.error || lastError;
+          }
         }
       }
 
