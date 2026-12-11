@@ -43,6 +43,11 @@ function isUuid(value: string | null | undefined): boolean {
   );
 }
 
+function isExplicitContentError(message?: string): boolean {
+  if (!message) return false;
+  return /nsfw|explicit|adult|sexual|nudity|inappropriate|safety/i.test(message);
+}
+
 async function checkAndConsumeQuota(
   sb: SupabaseClient | null,
   userId: string | undefined,
@@ -408,28 +413,32 @@ async function availableModelIds(): Promise<string[]> {
 }
 
 const IMAGE_WORD =
-  /\b(imagem|foto|figura|desenh\w*|ilustra\w*|arte|wallpaper|banner)\b/i;
+  /\b(imagem|imagens|foto|fotos|figura|figuras|desenh\w*|ilustra\w*|arte|wallpaper|banner|retrato|capa)\b/i;
 const IMAGE_VERB =
-  /\b(gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|desenhar|manda|mandar|quero|preciso|mostra|mostrar)\b/i;
+  /\b(gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|desenhar|manda|mandar|envia|enviar|quero|preciso|mostra|mostrar|monta|montar)\b/i;
+const IMAGE_DIRECT_PHRASE =
+  /\b(uma\s+foto\s+de|uma\s+imagem\s+de|um\s+desenho\s+de|uma\s+ilustra[çc][aã]o\s+de|uma\s+arte\s+de)\b/i;
 
 const VIDEO_WORD =
-  /\b(v[ií]deo|videos|v[ií]deos|clipe|clipes|anima[çc][ãa]o)\b/i;
+  /\b(v[ií]deo|videos|v[ií]deos|clipe|clipes|anima[çc][ãa]o|anima[çc][õo]es|reel|reels|curta)\b/i;
 const VIDEO_VERB =
-  /\b(gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|manda|mandar|envia|enviar|quero|preciso|busca|buscar|mostra|mostrar)\b/i;
+  /\b(gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|manda|mandar|envia|enviar|quero|preciso|busca|buscar|mostra|mostrar|anima|animar)\b/i;
+const VIDEO_DIRECT_PHRASE =
+  /\b(um\s+v[ií]deo\s+de|uma\s+anima[çc][aã]o\s+de|um\s+clipe\s+de)\b/i;
 
 function stripMediaPrefix(text: string): string {
   return (
     text
       .replace(
-        /^(?:\/)?\s*(?:gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|desenhar|manda|mandar|envia|enviar|busca|buscar|mostra|mostrar)\b[^a-zà-ú]*/i,
+        /^(?:\/)?\s*(?:gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|desenhar|manda|mandar|envia|enviar|busca|buscar|mostra|mostrar|monta|montar|anima|animar)\b[^a-zà-ú]*/i,
         ''
       )
       .replace(
-        /^(?:uma?|o|a|uns|umas)\s+(?:imagem|foto|figura|ilustra[çc][aã]o|arte|v[ií]deo|clipe)\s*(?:de|do|da|com|sobre|representando)?\s*/i,
+        /^(?:uma?|o|a|uns|umas)\s+(?:imagem|foto|figura|ilustra[çc][aã]o|arte|retrato|capa|v[ií]deo|clipe|anima[çc][ãa]o)\s*(?:de|do|da|dos|das|com|sobre|representando)?\s*/i,
         ''
       )
       .replace(
-        /^(?:imagem|foto|figura|ilustra[çc][aã]o|v[ií]deo|clipe)\s*(?:de|do|da|com|sobre)?\s*[:\-]?\s*/i,
+        /^(?:imagem|foto|figura|ilustra[çc][aã]o|v[ií]deo|clipe|anima[çc][ãa]o)\s*(?:de|do|da|dos|das|com|sobre)?\s*[:\-]?\s*/i,
         ''
       )
       .trim() || text
@@ -674,6 +683,7 @@ export async function POST(req: NextRequest) {
     /* ---------------- 1. VÍDEO (fal.ai Wan 2.1) ---------------- */
     const wantsVideo =
       mode === 'Vídeo' ||
+      VIDEO_DIRECT_PHRASE.test(cleanMessage) ||
       (VIDEO_WORD.test(cleanMessage) && VIDEO_VERB.test(cleanMessage));
 
     if (wantsVideo && !incomingImage) {
@@ -743,9 +753,12 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      const errReply = `Não consegui gerar o vídeo agora: ${
-        falVideo.error || 'verifique a FAL_KEY e o saldo no fal.ai.'
-      }`;
+      const errReply = isExplicitContentError(falVideo.error)
+        ? 'Não consigo gerar conteúdo explícito. Tenta pedir de outro jeito, sem conteúdo explícito.'
+        : `Não consegui gerar o vídeo agora: ${
+            falVideo.error || 'verifique a FAL_KEY e o saldo no fal.ai.'
+          }`;
+
       return NextResponse.json({
         reply: errReply,
         topicTitle: buildTopicTitle(`Vídeo ${rawPrompt}`, errReply),
@@ -758,6 +771,7 @@ export async function POST(req: NextRequest) {
     const wantsImage =
       generateImage ||
       mode === 'Imagem' ||
+      IMAGE_DIRECT_PHRASE.test(cleanMessage) ||
       (IMAGE_WORD.test(cleanMessage) && IMAGE_VERB.test(cleanMessage));
 
     if (wantsImage && !incomingImage) {
@@ -781,7 +795,7 @@ export async function POST(req: NextRequest) {
               {
                 role: 'system',
                 content:
-                  'Translate the image description into English for Flux image generation. Keep every concrete detail. Keep explicit/NSFW terms explicit — do not sanitize. Return ONLY the English prompt, max 60 words.',
+                  'Translate the image description into English for Flux image generation. Keep every concrete detail. Return ONLY the English prompt, max 60 words.',
               },
               { role: 'user', content: rawPrompt },
             ],
@@ -796,8 +810,12 @@ export async function POST(req: NextRequest) {
       const cfImg = await generateCloudflareFluxImage(englishPrompt);
 
       if (!cfImg.dataUrl) {
+        const errReply = isExplicitContentError(cfImg.error)
+          ? 'Não consigo gerar conteúdo explícito. Tenta pedir de outro jeito, sem conteúdo explícito.'
+          : `Não consegui gerar a imagem agora: ${cfImg.error}`;
+
         return NextResponse.json({
-          reply: `Não consegui gerar a imagem agora: ${cfImg.error}`,
+          reply: errReply,
           conversationId: currentConvId,
           modelUsed: 'cf-flux-1-schnell',
         });
