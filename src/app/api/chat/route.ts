@@ -169,7 +169,7 @@ async function checkAndConsumeQuota(
     return {
       allowed: false,
       planId,
-      reason: `Você atingiu o limite de ${maxImages} imagens gratuitas hoje no plano ${planCfg.name}. Clique em "Upgrade" para liberar mais imagens por dia.`,
+      reason: `Suas ${maxImages} imagens diárias do plano ${planCfg.name} esgotaram hoje. Escolha um plano para continuar gerando imagens.`,
       nextImagesToday: imagesToday,
       nextVideosToday: videosToday,
       today,
@@ -182,8 +182,8 @@ async function checkAndConsumeQuota(
       planId,
       reason:
         maxVideos === 0
-          ? 'A geração de vídeos está disponível a partir do plano NemoAI Pro. Clique em "Upgrade" para liberar.'
-          : `Você atingiu o limite de ${maxVideos} vídeos/dia do plano ${planCfg.name}.`,
+          ? 'A geração de vídeos está disponível a partir do plano NemoAI Pro. Escolha um plano para liberar.'
+          : `Seus ${maxVideos} vídeos diários do plano ${planCfg.name} esgotaram hoje. Escolha um plano para continuar.`,
       nextImagesToday: imagesToday,
       nextVideosToday: videosToday,
       today,
@@ -512,22 +512,22 @@ async function availableModelIds(): Promise<string[]> {
 const IMAGE_WORD =
   /\b(imagem|imagens|foto|fotos|figura|figuras|desenh\w*|ilustra\w*|arte|wallpaper|papel\s+de\s+parede|banner|retrato|capa|p[oô]ster|avatar|logo)\b/i;
 const IMAGE_VERB =
-  /\b(gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|desenhar|manda|mandar|envia|enviar|quero|preciso|mostra|mostrar|monta|montar)\b/i;
+  /\b(gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|desenhar|manda|mandar|mande|envia|enviar|envie|quero|preciso|mostra|mostrar|mostre|monta|montar)\b/i;
 const IMAGE_DIRECT_PHRASE =
-  /\b(uma\s+foto\s+de|uma\s+imagem\s+de|um\s+desenho\s+de|uma\s+ilustra[çc][aã]o\s+de|uma\s+arte\s+de|um\s+papel\s+de\s+parede)\b/i;
+  /\b(uma\s+foto\s+de|uma\s+imagem\s+de|um\s+desenho\s+de|uma\s+ilustra[çc][aã]o\s+de|uma\s+arte\s+de|um\s+papel\s+de\s+parede|envie\s+uma\s+imagem|mande\s+uma\s+imagem)\b/i;
 
 const VIDEO_WORD =
   /\b(v[ií]deo|videos|v[ií]deos|clipe|clipes|anima[çc][ãa]o|anima[çc][õo]es|reel|reels|curta)\b/i;
 const VIDEO_VERB =
-  /\b(gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|manda|mandar|envia|enviar|quero|preciso|busca|buscar|mostra|mostrar|anima|animar)\b/i;
+  /\b(gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|manda|mandar|mande|envia|enviar|envie|quero|preciso|busca|buscar|mostra|mostrar|mostre|anima|animar)\b/i;
 const VIDEO_DIRECT_PHRASE =
-  /\b(um\s+v[ií]deo\s+de|uma\s+anima[çc][aã]o\s+de|um\s+clipe\s+de)\b/i;
+  /\b(um\s+v[ií]deo\s+de|uma\s+anima[çc][aã]o\s+de|um\s+clipe\s+de|envie\s+um\s+v[ií]deo|mande\s+um\s+v[ií]deo)\b/i;
 
 function stripMediaPrefix(text: string): string {
   return (
     text
       .replace(
-        /^(?:\/)?\s*(?:gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|desenhar|manda|mandar|envia|enviar|busca|buscar|mostra|mostrar|monta|montar|anima|animar)\b[^a-zà-ú]*/i,
+        /^(?:\/)?\s*(?:me\s+)?(?:gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|desenhar|manda|mandar|mande|envia|enviar|envie|busca|buscar|mostra|mostrar|mostre|monta|montar|anima|animar)\b[^a-zà-ú]*/i,
         ''
       )
       .replace(
@@ -795,6 +795,7 @@ export async function POST(req: NextRequest) {
         const res = NextResponse.json({
           reply: quota.reason,
           requiresUpgrade: true,
+          quotaExhausted: true,
           conversationId: currentConvId,
         });
         if (!isUnlimitedUser(userEmail)) {
@@ -907,6 +908,7 @@ export async function POST(req: NextRequest) {
         const res = NextResponse.json({
           reply: quota.reason,
           requiresUpgrade: true,
+          quotaExhausted: true,
           conversationId: currentConvId,
         });
         if (!isUnlimitedUser(userEmail)) {
