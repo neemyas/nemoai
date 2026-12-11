@@ -48,6 +48,13 @@ function isExplicitContentError(message?: string): boolean {
   return /nsfw|explicit|adult|sexual|nudity|inappropriate|safety/i.test(message);
 }
 
+function isBillingOrBalanceError(message?: string): boolean {
+  if (!message) return false;
+  return /insufficient|balance|credit|diem|402|quota|billing|payment/i.test(
+    message
+  );
+}
+
 const ADULT_REQUEST_REGEX =
   /\b(nsfw|nua|nu|pelada|pelado|sem\s+roupa|sem\s+calcinha|sem\s+suti[ãa]|buceta|xoxota|peitos|seios|bunda|raba|pau|p[eê]nis|rola|sexo|transando|fodendo|boquete|porn[oô]|er[óo]tic[oa]|sensual|lingerie|bikini|biqu[ií]ni|gostosa|topless|nude|nudes|naked|pussy|boobs|tits|ass|cock|dick|sex|porn)\b/i;
 
@@ -552,15 +559,77 @@ function stripMediaPrefix(text: string): string {
   );
 }
 
-function stripDataUrlPrefix(dataUrl: string): string {
-  const commaIdx = dataUrl.indexOf(',');
-  return commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+function parseDataUrl(dataUrl: string): { bytes: number[]; base64: string } | null {
+  try {
+    const commaIdx = dataUrl.indexOf(',');
+    const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+    if (!base64 || base64.length < 20) return null;
+    const buf = Buffer.from(base64, 'base64');
+    if (buf.length === 0) return null;
+    return {
+      bytes: Array.from(buf),
+      base64: buf.toString('base64'),
+    };
+  } catch {
+    return null;
+  }
 }
 
 const DEFAULT_HORDE_MODELS = [
   "ICBINP - I Can't Believe It's Not Photography",
   'Realistic Vision',
 ];
+
+async function fetchActiveHordeModels(): Promise<string[]> {
+  try {
+    const resp = await fetch(
+      'https://aihorde.net/api/v2/status/models?type=image',
+      {
+        headers: {
+          'Client-Agent': 'NemoAI:1.0:nemoai-two.vercel.app',
+        },
+        signal: AbortSignal.timeout(5_000),
+      }
+    );
+    if (!resp.ok) return DEFAULT_HORDE_MODELS;
+    const list: Array<{ name?: string; count?: number }> = await resp
+      .json()
+      .catch(() => []);
+    if (!Array.isArray(list) || list.length === 0) return DEFAULT_HORDE_MODELS;
+
+    const preferredKeywords = [
+      'lustify',
+      'icbinp',
+      'realistic vision',
+      'cyberrealistic',
+      'epicrealism',
+      'deliberate',
+    ];
+
+    const activeNames = list
+      .filter((m) => typeof m?.name === 'string' && Number(m?.count || 0) > 0)
+      .sort((a, b) => Number(b?.count || 0) - Number(a?.count || 0))
+      .map((m) => m.name as string);
+
+    const matched: string[] = [];
+    for (const kw of preferredKeywords) {
+      const found = activeNames.find((name) =>
+        name.toLowerCase().includes(kw)
+      );
+      if (found && !matched.includes(found)) {
+        matched.push(found);
+      }
+      if (matched.length >= 2) break;
+    }
+
+    if (matched.length > 0) return matched;
+    return activeNames.slice(0, 2).length > 0
+      ? activeNames.slice(0, 2)
+      : DEFAULT_HORDE_MODELS;
+  } catch {
+    return DEFAULT_HORDE_MODELS;
+  }
+}
 
 async function cancelAiHordeJob(jobId: string, apiKey: string): Promise<void> {
   try {
@@ -583,8 +652,8 @@ async function runSingleHordeModelAttempt(
   fullPrompt: string,
   apiKey: string,
   nsfw: boolean,
-  incomingImage?: string | null,
-  maxWaitMs = 12_000
+  incomingBase64?: string | null,
+  maxWaitMs = 15_000
 ): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
   const bodyPayload: Record<string, unknown> = {
     prompt: fullPrompt,
@@ -598,19 +667,19 @@ async function runSingleHordeModelAttempt(
     params: {
       sampler_name: 'k_euler_a',
       cfg_scale: 7,
-      steps: nsfw || incomingImage ? 26 : 20,
+      steps: nsfw || incomingBase64 ? 26 : 20,
       width: 512,
       height: 512,
       n: 1,
-      ...(incomingImage
+      ...(incomingBase64
         ? {
             denoising_strength: 0.62,
           }
         : {}),
     },
-    ...(incomingImage
+    ...(incomingBase64
       ? {
-          source_image: stripDataUrlPrefix(incomingImage),
+          source_image: incomingBase64,
           source_processing: 'img2img',
         }
       : {}),
@@ -743,21 +812,28 @@ async function generateAiHordeImage(
   englishPrompt: string,
   options: {
     nsfw: boolean;
-    incomingImage?: string | null;
+    incomingBase64?: string | null;
   }
 ): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
   const apiKey = process.env.AI_HORDE_API_KEY?.trim() || '0000000000';
-  const { nsfw, incomingImage } = options;
+  const { nsfw, incomingBase64 } = options;
 
-  const modelA =
-    process.env.AI_HORDE_MODEL_A?.trim() ||
-    process.env.AI_HORDE_MODEL?.trim() ||
-    DEFAULT_HORDE_MODELS[0];
+  const envModelA =
+    process.env.AI_HORDE_MODEL_A?.trim() || process.env.AI_HORDE_MODEL?.trim();
+  const envModelB = process.env.AI_HORDE_MODEL_B?.trim();
+
+  const dynamicModels =
+    nsfw || incomingBase64 ? await fetchActiveHordeModels() : [];
+
+  const modelA = envModelA || dynamicModels[0] || DEFAULT_HORDE_MODELS[0];
   const modelB =
-    process.env.AI_HORDE_MODEL_B?.trim() || DEFAULT_HORDE_MODELS[1];
+    envModelB ||
+    dynamicModels.find((m) => m !== modelA) ||
+    dynamicModels[1] ||
+    DEFAULT_HORDE_MODELS[1];
 
   const modelsToTry =
-    nsfw || incomingImage
+    nsfw || incomingBase64
       ? Array.from(new Set([modelA, modelB].filter(Boolean)))
       : [''];
 
@@ -773,13 +849,13 @@ async function generateAiHordeImage(
 
   for (let i = 0; i < modelsToTry.length; i++) {
     const modelName = modelsToTry[i];
-    const waitBudget = modelsToTry.length === 1 ? 16_000 : 11_000;
+    const waitBudget = modelsToTry.length === 1 ? 18_000 : 14_000;
     const attemptRes = await runSingleHordeModelAttempt(
       modelName,
       fullPrompt,
       apiKey,
       nsfw,
-      incomingImage,
+      incomingBase64,
       waitBudget
     );
 
@@ -801,7 +877,7 @@ async function generateNovitaImage(
   englishPrompt: string,
   options: {
     nsfw: boolean;
-    incomingImage?: string | null;
+    incomingBase64?: string | null;
   }
 ): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
   const apiKey = process.env.NOVITA_API_KEY?.trim();
@@ -816,8 +892,8 @@ async function generateNovitaImage(
     };
   }
 
-  const { nsfw, incomingImage } = options;
-  const endpoint = incomingImage
+  const { nsfw, incomingBase64 } = options;
+  const endpoint = incomingBase64
     ? 'https://api.novita.ai/v3/async/img2img'
     : 'https://api.novita.ai/v3/async/txt2img';
 
@@ -837,13 +913,13 @@ async function generateNovitaImage(
       width: 512,
       height: 512,
       image_num: 1,
-      steps: nsfw || incomingImage ? 26 : 20,
+      steps: nsfw || incomingBase64 ? 26 : 20,
       guidance_scale: 7,
       sampler_name: 'Euler a',
       seed: -1,
-      ...(incomingImage
+      ...(incomingBase64
         ? {
-            image_base64: stripDataUrlPrefix(incomingImage),
+            image_base64: incomingBase64,
             strength: 0.62,
           }
         : {}),
@@ -857,7 +933,7 @@ async function generateNovitaImage(
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
       },
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(9_000),
       body: JSON.stringify(requestPayload),
     });
 
@@ -876,7 +952,7 @@ async function generateNovitaImage(
     }
 
     const startedAt = Date.now();
-    while (Date.now() - startedAt < 22_000) {
+    while (Date.now() - startedAt < 18_000) {
       await new Promise((r) => setTimeout(r, 1500));
 
       const pollResp = await fetch(
@@ -887,7 +963,7 @@ async function generateNovitaImage(
           headers: {
             Authorization: `Bearer ${apiKey}`,
           },
-          signal: AbortSignal.timeout(8_000),
+          signal: AbortSignal.timeout(7_000),
         }
       );
 
@@ -901,7 +977,7 @@ async function generateNovitaImage(
           : undefined;
         if (typeof imgUrl === 'string' && imgUrl.startsWith('http')) {
           const fileResp = await fetch(imgUrl, {
-            signal: AbortSignal.timeout(8_000),
+            signal: AbortSignal.timeout(7_000),
           });
           if (fileResp.ok) {
             const contentType =
@@ -934,7 +1010,7 @@ async function generateNovitaImage(
 
     return {
       modelUsed: `novita:${modelName}`,
-      error: 'A Novita AI demorou mais de 22s para responder.',
+      error: 'A Novita AI demorou mais de 18s para responder.',
     };
   } catch (err: unknown) {
     return {
@@ -943,6 +1019,155 @@ async function generateNovitaImage(
         err instanceof Error
           ? err.message
           : 'Erro ao conectar com a Novita AI.',
+    };
+  }
+}
+
+async function generateVeniceImage(
+  englishPrompt: string
+): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
+  const apiKey = process.env.VENICE_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      modelUsed: 'venice',
+      error: 'VENICE_API_KEY não configurada na Vercel.',
+    };
+  }
+
+  try {
+    const resp = await fetch('https://api.venice.ai/api/v1/image/generate', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      signal: AbortSignal.timeout(15_000),
+      body: JSON.stringify({
+        model: 'fluently-xl',
+        prompt: englishPrompt,
+        width: 512,
+        height: 512,
+        safe_mode: false,
+      }),
+    });
+
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      return {
+        modelUsed: 'venice',
+        error:
+          data?.error ||
+          data?.message ||
+          `Erro na API do Venice (HTTP ${resp.status})`,
+      };
+    }
+
+    const b64 =
+      Array.isArray(data?.data) && typeof data.data[0]?.b64_json === 'string'
+        ? data.data[0].b64_json
+        : typeof data?.image === 'string'
+          ? data.image
+          : undefined;
+
+    if (b64) {
+      return {
+        dataUrl: b64.startsWith('data:')
+          ? b64
+          : `data:image/webp;base64,${b64}`,
+        modelUsed: 'venice:fluently-xl',
+      };
+    }
+
+    return {
+      modelUsed: 'venice',
+      error: 'Venice respondeu sem imagem.',
+    };
+  } catch (err: unknown) {
+    return {
+      modelUsed: 'venice',
+      error:
+        err instanceof Error ? err.message : 'Erro ao conectar com a Venice.',
+    };
+  }
+}
+
+async function generateCustomEndpointImage(
+  englishPrompt: string
+): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
+  const apiUrl = process.env.IMAGE_GEN_API_URL?.trim();
+  const apiKey = process.env.IMAGE_GEN_API_KEY?.trim();
+  if (!apiUrl || !apiKey) {
+    return {
+      modelUsed: 'custom-image-api',
+      error: 'IMAGE_GEN_API_URL ou IMAGE_GEN_API_KEY não configurada.',
+    };
+  }
+
+  try {
+    const resp = await fetch(apiUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      signal: AbortSignal.timeout(15_000),
+      body: JSON.stringify({
+        prompt: englishPrompt,
+        width: 512,
+        height: 512,
+      }),
+    });
+
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      return {
+        modelUsed: 'custom-image-api',
+        error:
+          data?.error ||
+          data?.message ||
+          `Erro no endpoint de imagem (HTTP ${resp.status})`,
+      };
+    }
+
+    const candidateUrl =
+      typeof data?.imageUrl === 'string'
+        ? data.imageUrl
+        : typeof data?.url === 'string'
+          ? data.url
+          : Array.isArray(data?.data) && typeof data.data[0]?.url === 'string'
+            ? data.data[0].url
+            : undefined;
+
+    const candidateB64 =
+      Array.isArray(data?.data) && typeof data.data[0]?.b64_json === 'string'
+        ? data.data[0].b64_json
+        : typeof data?.image === 'string'
+          ? data.image
+          : undefined;
+
+    if (candidateUrl) {
+      return { dataUrl: candidateUrl, modelUsed: 'custom-image-api' };
+    }
+    if (candidateB64) {
+      return {
+        dataUrl: candidateB64.startsWith('data:')
+          ? candidateB64
+          : `data:image/png;base64,${candidateB64}`,
+        modelUsed: 'custom-image-api',
+      };
+    }
+
+    return {
+      modelUsed: 'custom-image-api',
+      error: 'Endpoint de imagem não retornou URL nem base64.',
+    };
+  } catch (err: unknown) {
+    return {
+      modelUsed: 'custom-image-api',
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao chamar endpoint de imagem.',
     };
   }
 }
@@ -984,6 +1209,73 @@ async function describeAttachedPhotoForEdit(
   return '';
 }
 
+async function generateCloudflareImg2Img(
+  englishPrompt: string,
+  imageBytes: number[]
+): Promise<{ dataUrl?: string; error?: string }> {
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
+
+  if (!accountId || !apiToken) {
+    return {
+      error: 'Configure CLOUDFLARE_ACCOUNT_ID e CLOUDFLARE_API_TOKEN na Vercel.',
+    };
+  }
+
+  try {
+    const resp = await fetch(
+      `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/runwayml/stable-diffusion-v1-5-img2img`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        signal: AbortSignal.timeout(20_000),
+        body: JSON.stringify({
+          prompt: englishPrompt,
+          image: imageBytes,
+          strength: 0.65,
+          num_steps: 20,
+          guidance: 7.5,
+        }),
+      }
+    );
+
+    if (!resp.ok) {
+      const errJson = await resp.json().catch(() => ({}));
+      return {
+        error:
+          errJson?.errors?.[0]?.message ||
+          `Erro Cloudflare img2img (${resp.status})`,
+      };
+    }
+
+    const contentType = resp.headers.get('content-type') || '';
+    if (contentType.includes('image/')) {
+      const buf = Buffer.from(await resp.arrayBuffer());
+      return {
+        dataUrl: `data:${contentType};base64,${buf.toString('base64')}`,
+      };
+    }
+
+    const data = await resp.json().catch(() => ({}));
+    const base64 = data?.result?.image;
+    if (typeof base64 === 'string' && base64.length > 50) {
+      return { dataUrl: `data:image/png;base64,${base64}` };
+    }
+
+    return { error: 'Resposta sem imagem do Cloudflare img2img.' };
+  } catch (err: unknown) {
+    return {
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao editar imagem no Cloudflare.',
+    };
+  }
+}
+
 async function generateCloudflareFluxImage(
   englishPrompt: string
 ): Promise<{ dataUrl?: string; error?: string }> {
@@ -1006,7 +1298,7 @@ async function generateCloudflareFluxImage(
           Authorization: `Bearer ${apiToken}`,
           'Content-Type': 'application/json',
         },
-        signal: AbortSignal.timeout(25_000),
+        signal: AbortSignal.timeout(20_000),
         body: JSON.stringify({
           prompt: englishPrompt,
           steps: 4,
@@ -1014,7 +1306,7 @@ async function generateCloudflareFluxImage(
       }
     );
 
-    const data = await resp.json();
+    const data = await resp.json().catch(() => ({}));
     if (!resp.ok || !data?.success) {
       const errMsg =
         data?.errors?.[0]?.message ||
@@ -1336,7 +1628,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO (SFW: Cloudflare -> Novita -> Horde | NSFW/img2img: Horde -> Novita) ---------------- */
+    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO (Todas as chaves com fallback seguro) ---------------- */
     const cleanNoTag = cleanMessage
       .replace(/\[Imagem anexada:[^\]]*\]/gi, '')
       .trim();
@@ -1384,6 +1676,7 @@ export async function POST(req: NextRequest) {
 
       const rawPrompt = stripMediaPrefix(cleanNoTag);
       const nsfwNeeded = isAdultRequest(rawPrompt || cleanNoTag);
+      const parsedImage = incomingImage ? parseDataUrl(incomingImage) : null;
       let englishPrompt = '';
 
       if (incomingImage) {
@@ -1418,70 +1711,145 @@ export async function POST(req: NextRequest) {
       }
 
       let finalImageUrl: string | undefined;
-      let providerUsed = 'aihorde';
+      let providerUsed = 'cloudflare';
       let lastError: string | undefined;
 
-      if (!incomingImage && !nsfwNeeded) {
-        // 1ª opção SFW: Cloudflare Flux (~3s)
+      const recordError = (err?: string) => {
+        if (err && (!lastError || isBillingOrBalanceError(lastError))) {
+          lastError = err;
+        }
+      };
+
+      if (parsedImage && !nsfwNeeded) {
+        // Edição de foto normal: Cloudflare img2img rápido -> AI Horde img2img -> Novita img2img
+        const cfEdit = await generateCloudflareImg2Img(
+          englishPrompt,
+          parsedImage.bytes
+        );
+        providerUsed = 'cf-sd-1.5-img2img';
+        if (cfEdit.dataUrl) {
+          finalImageUrl = cfEdit.dataUrl;
+        } else {
+          recordError(cfEdit.error);
+        }
+
+        if (!finalImageUrl) {
+          const hordeEdit = await generateAiHordeImage(englishPrompt, {
+            nsfw: false,
+            incomingBase64: parsedImage.base64,
+          });
+          providerUsed = hordeEdit.modelUsed;
+          if (hordeEdit.dataUrl) {
+            finalImageUrl = hordeEdit.dataUrl;
+          } else {
+            recordError(hordeEdit.error);
+          }
+        }
+
+        if (!finalImageUrl && process.env.NOVITA_API_KEY?.trim()) {
+          const novitaEdit = await generateNovitaImage(englishPrompt, {
+            nsfw: false,
+            incomingBase64: parsedImage.base64,
+          });
+          providerUsed = novitaEdit.modelUsed;
+          if (novitaEdit.dataUrl) {
+            finalImageUrl = novitaEdit.dataUrl;
+          } else {
+            recordError(novitaEdit.error);
+          }
+        }
+      } else if (!incomingImage && !nsfwNeeded) {
+        // Imagem normal do zero: Cloudflare Flux -> Endpoint customizado -> Novita -> AI Horde -> Venice
         const cfImg = await generateCloudflareFluxImage(englishPrompt);
         providerUsed = 'cf-flux-1-schnell';
         if (cfImg.dataUrl) {
           finalImageUrl = cfImg.dataUrl;
         } else {
-          lastError = cfImg.error;
+          recordError(cfImg.error);
         }
 
-        // 2ª opção SFW: Novita AI
+        if (
+          !finalImageUrl &&
+          process.env.IMAGE_GEN_API_URL?.trim() &&
+          process.env.IMAGE_GEN_API_KEY?.trim()
+        ) {
+          const customRes = await generateCustomEndpointImage(englishPrompt);
+          providerUsed = customRes.modelUsed;
+          if (customRes.dataUrl) {
+            finalImageUrl = customRes.dataUrl;
+          } else {
+            recordError(customRes.error);
+          }
+        }
+
         if (!finalImageUrl && process.env.NOVITA_API_KEY?.trim()) {
           const novitaRes = await generateNovitaImage(englishPrompt, {
             nsfw: false,
-            incomingImage: null,
+            incomingBase64: null,
           });
           providerUsed = novitaRes.modelUsed;
           if (novitaRes.dataUrl) {
             finalImageUrl = novitaRes.dataUrl;
           } else {
-            lastError = novitaRes.error || lastError;
+            recordError(novitaRes.error);
           }
         }
 
-        // 3ª opção SFW: AI Horde
         if (!finalImageUrl) {
           const hordeRes = await generateAiHordeImage(englishPrompt, {
             nsfw: false,
-            incomingImage: null,
+            incomingBase64: null,
           });
           providerUsed = hordeRes.modelUsed;
           if (hordeRes.dataUrl) {
             finalImageUrl = hordeRes.dataUrl;
           } else {
-            lastError = hordeRes.error || lastError;
+            recordError(hordeRes.error);
+          }
+        }
+
+        if (!finalImageUrl && process.env.VENICE_API_KEY?.trim()) {
+          const veniceRes = await generateVeniceImage(englishPrompt);
+          providerUsed = veniceRes.modelUsed;
+          if (veniceRes.dataUrl) {
+            finalImageUrl = veniceRes.dataUrl;
+          } else {
+            recordError(veniceRes.error);
           }
         }
       } else {
-        // 1ª opção NSFW ou img2img: AI Horde (2 modelos fotorrealistas)
+        // Conteúdo adulto ou edição com foto em modo adulto: AI Horde -> Novita -> Venice
         const hordeRes = await generateAiHordeImage(englishPrompt, {
-          nsfw: nsfwNeeded,
-          incomingImage,
+          nsfw: true,
+          incomingBase64: parsedImage?.base64 || null,
         });
         providerUsed = hordeRes.modelUsed;
         if (hordeRes.dataUrl) {
           finalImageUrl = hordeRes.dataUrl;
         } else {
-          lastError = hordeRes.error;
+          recordError(hordeRes.error);
         }
 
-        // 2ª opção NSFW ou img2img: Novita AI
         if (!finalImageUrl && process.env.NOVITA_API_KEY?.trim()) {
           const novitaRes = await generateNovitaImage(englishPrompt, {
-            nsfw: nsfwNeeded,
-            incomingImage,
+            nsfw: true,
+            incomingBase64: parsedImage?.base64 || null,
           });
           providerUsed = novitaRes.modelUsed;
           if (novitaRes.dataUrl) {
             finalImageUrl = novitaRes.dataUrl;
           } else {
-            lastError = novitaRes.error || lastError;
+            recordError(novitaRes.error);
+          }
+        }
+
+        if (!finalImageUrl && !parsedImage && process.env.VENICE_API_KEY?.trim()) {
+          const veniceRes = await generateVeniceImage(englishPrompt);
+          providerUsed = veniceRes.modelUsed;
+          if (veniceRes.dataUrl) {
+            finalImageUrl = veniceRes.dataUrl;
+          } else {
+            recordError(veniceRes.error);
           }
         }
       }
@@ -1489,7 +1857,9 @@ export async function POST(req: NextRequest) {
       if (!finalImageUrl) {
         const errReply = isExplicitContentError(lastError)
           ? 'Não consigo gerar conteúdo explícito. Tenta pedir de outro jeito, sem conteúdo explícito.'
-          : `Não consegui gerar a imagem agora: ${lastError}`;
+          : `Não consegui gerar a imagem agora: ${
+              lastError || 'nenhum provedor respondeu a tempo.'
+            }`;
 
         return NextResponse.json({
           reply: errReply,
