@@ -45,7 +45,9 @@ function isUuid(value: string | null | undefined): boolean {
 
 function isExplicitContentError(message?: string): boolean {
   if (!message) return false;
-  return /nsfw|explicit|adult|sexual|nudity|inappropriate|safety/i.test(message);
+  return /nsfw|explicit|adult|sexual|nudity|inappropriate|safety|content_policy/i.test(
+    message
+  );
 }
 
 function isBillingOrBalanceError(message?: string): boolean {
@@ -559,19 +561,150 @@ function stripMediaPrefix(text: string): string {
   );
 }
 
-function parseDataUrl(dataUrl: string): { bytes: number[]; base64: string } | null {
+function parseDataUrl(
+  dataUrl: string
+): { bytes: number[]; base64: string; mimeType: string; buf: Buffer } | null {
   try {
-    const commaIdx = dataUrl.indexOf(',');
-    const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
-    if (!base64 || base64.length < 20) return null;
-    const buf = Buffer.from(base64, 'base64');
+    const match = /^data:([^;]+);base64,(.+)$/i.exec(dataUrl.trim());
+    const mimeType = match?.[1]?.trim() || 'image/png';
+    const rawBase64 = match?.[2] || dataUrl.slice(dataUrl.indexOf(',') + 1);
+    if (!rawBase64 || rawBase64.length < 20) return null;
+    const buf = Buffer.from(rawBase64, 'base64');
     if (buf.length === 0) return null;
     return {
       bytes: Array.from(buf),
       base64: buf.toString('base64'),
+      mimeType,
+      buf,
     };
   } catch {
     return null;
+  }
+}
+
+async function generateOpenAiImage(
+  englishPrompt: string,
+  parsedImage?: { buf: Buffer; mimeType: string } | null
+): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
+  const apiKey = process.env.OPENAI_API_KEY?.trim();
+  const modelName = process.env.OPENAI_IMAGE_MODEL?.trim() || 'gpt-image-1';
+
+  if (!apiKey) {
+    return {
+      modelUsed: `openai:${modelName}`,
+      error: 'OPENAI_API_KEY não configurada na Vercel.',
+    };
+  }
+
+  try {
+    if (parsedImage) {
+      const ext = parsedImage.mimeType.includes('jpeg')
+        ? 'jpg'
+        : parsedImage.mimeType.includes('webp')
+          ? 'webp'
+          : 'png';
+      const formData = new FormData();
+      formData.append('model', modelName);
+      formData.append('prompt', englishPrompt);
+      formData.append('size', '1024x1024');
+      formData.append(
+        'image',
+        new Blob([new Uint8Array(parsedImage.buf)], {
+          type: parsedImage.mimeType,
+        }),
+        `input.${ext}`
+      );
+
+      const resp = await fetch('https://api.openai.com/v1/images/edits', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+        },
+        signal: AbortSignal.timeout(25_000),
+        body: formData,
+      });
+
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        return {
+          modelUsed: `openai:${modelName}`,
+          error:
+            data?.error?.message ||
+            `Erro na edição de imagem da OpenAI (HTTP ${resp.status})`,
+        };
+      }
+
+      const item = Array.isArray(data?.data) ? data.data[0] : undefined;
+      if (typeof item?.b64_json === 'string' && item.b64_json.length > 50) {
+        return {
+          dataUrl: `data:image/png;base64,${item.b64_json}`,
+          modelUsed: `openai:${modelName}`,
+        };
+      }
+      if (typeof item?.url === 'string' && item.url.startsWith('http')) {
+        return {
+          dataUrl: item.url,
+          modelUsed: `openai:${modelName}`,
+        };
+      }
+
+      return {
+        modelUsed: `openai:${modelName}`,
+        error: 'OpenAI concluiu a edição sem retornar imagem.',
+      };
+    }
+
+    const resp = await fetch('https://api.openai.com/v1/images/generations', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      signal: AbortSignal.timeout(25_000),
+      body: JSON.stringify({
+        model: modelName,
+        prompt: englishPrompt,
+        size: '1024x1024',
+        quality: 'medium',
+      }),
+    });
+
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      return {
+        modelUsed: `openai:${modelName}`,
+        error:
+          data?.error?.message ||
+          `Erro na geração de imagem da OpenAI (HTTP ${resp.status})`,
+      };
+    }
+
+    const item = Array.isArray(data?.data) ? data.data[0] : undefined;
+    if (typeof item?.b64_json === 'string' && item.b64_json.length > 50) {
+      return {
+        dataUrl: `data:image/png;base64,${item.b64_json}`,
+        modelUsed: `openai:${modelName}`,
+      };
+    }
+    if (typeof item?.url === 'string' && item.url.startsWith('http')) {
+      return {
+        dataUrl: item.url,
+        modelUsed: `openai:${modelName}`,
+      };
+    }
+
+    return {
+      modelUsed: `openai:${modelName}`,
+      error: 'OpenAI respondeu sem imagem.',
+    };
+  } catch (err: unknown) {
+    return {
+      modelUsed: `openai:${modelName}`,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao conectar com a OpenAI.',
+    };
   }
 }
 
@@ -1628,7 +1761,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO (Todas as chaves com fallback seguro) ---------------- */
+    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO (OpenAI + Cloudflare + AI Horde + Novita + Venice + Custom) ---------------- */
     const cleanNoTag = cleanMessage
       .replace(/\[Imagem anexada:[^\]]*\]/gi, '')
       .trim();
@@ -1711,7 +1844,7 @@ export async function POST(req: NextRequest) {
       }
 
       let finalImageUrl: string | undefined;
-      let providerUsed = 'cloudflare';
+      let providerUsed = 'openai';
       let lastError: string | undefined;
 
       const recordError = (err?: string) => {
@@ -1721,16 +1854,28 @@ export async function POST(req: NextRequest) {
       };
 
       if (parsedImage && !nsfwNeeded) {
-        // Edição de foto normal: Cloudflare img2img rápido -> AI Horde img2img -> Novita img2img
-        const cfEdit = await generateCloudflareImg2Img(
-          englishPrompt,
-          parsedImage.bytes
-        );
-        providerUsed = 'cf-sd-1.5-img2img';
-        if (cfEdit.dataUrl) {
-          finalImageUrl = cfEdit.dataUrl;
-        } else {
-          recordError(cfEdit.error);
+        // Edição de foto normal: OpenAI edits -> Cloudflare img2img -> AI Horde img2img -> Novita img2img
+        if (process.env.OPENAI_API_KEY?.trim()) {
+          const oaEdit = await generateOpenAiImage(englishPrompt, parsedImage);
+          providerUsed = oaEdit.modelUsed;
+          if (oaEdit.dataUrl) {
+            finalImageUrl = oaEdit.dataUrl;
+          } else {
+            recordError(oaEdit.error);
+          }
+        }
+
+        if (!finalImageUrl) {
+          const cfEdit = await generateCloudflareImg2Img(
+            englishPrompt,
+            parsedImage.bytes
+          );
+          providerUsed = 'cf-sd-1.5-img2img';
+          if (cfEdit.dataUrl) {
+            finalImageUrl = cfEdit.dataUrl;
+          } else {
+            recordError(cfEdit.error);
+          }
         }
 
         if (!finalImageUrl) {
@@ -1759,13 +1904,23 @@ export async function POST(req: NextRequest) {
           }
         }
       } else if (!incomingImage && !nsfwNeeded) {
-        // Imagem normal do zero: Cloudflare Flux -> Endpoint customizado -> Novita -> AI Horde -> Venice
+        // Imagem normal do zero: Cloudflare Flux -> OpenAI -> Endpoint customizado -> Novita -> AI Horde -> Venice
         const cfImg = await generateCloudflareFluxImage(englishPrompt);
         providerUsed = 'cf-flux-1-schnell';
         if (cfImg.dataUrl) {
           finalImageUrl = cfImg.dataUrl;
         } else {
           recordError(cfImg.error);
+        }
+
+        if (!finalImageUrl && process.env.OPENAI_API_KEY?.trim()) {
+          const oaImg = await generateOpenAiImage(englishPrompt, null);
+          providerUsed = oaImg.modelUsed;
+          if (oaImg.dataUrl) {
+            finalImageUrl = oaImg.dataUrl;
+          } else {
+            recordError(oaImg.error);
+          }
         }
 
         if (
@@ -1818,7 +1973,7 @@ export async function POST(req: NextRequest) {
           }
         }
       } else {
-        // Conteúdo adulto ou edição com foto em modo adulto: AI Horde -> Novita -> Venice
+        // Conteúdo adulto ou edição em contexto adulto: AI Horde -> Novita -> Venice
         const hordeRes = await generateAiHordeImage(englishPrompt, {
           nsfw: true,
           incomingBase64: parsedImage?.base64 || null,
