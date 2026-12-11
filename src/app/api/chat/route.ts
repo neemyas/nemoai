@@ -53,8 +53,15 @@ async function checkAndConsumeQuota(
   planId: PlanId;
   reason?: string;
 }> {
-  if (!sb || !userId) {
-    return { allowed: true, planId: 'free' };
+  if (!sb || !isUuid(userId)) {
+    return {
+      allowed: false,
+      planId: 'free',
+      reason:
+        kind === 'image'
+          ? 'Entre com sua conta Google para ganhar 3 imagens gratuitas por dia.'
+          : 'Entre com sua conta Google para gerar vídeos.',
+    };
   }
 
   const today = new Date().toISOString().slice(0, 10);
@@ -82,7 +89,7 @@ async function checkAndConsumeQuota(
     return {
       allowed: false,
       planId,
-      reason: `Você atingiu o limite de ${planCfg.imagesPerDay} imagens/dia do plano ${planCfg.name}. Faça upgrade para liberar mais imagens em HD.`,
+      reason: `Você atingiu o limite de ${planCfg.imagesPerDay} imagens gratuitas hoje no plano ${planCfg.name}. Clique em "Fazer upgrade (Planos)" para liberar mais imagens por dia.`,
     };
   }
 
@@ -92,7 +99,7 @@ async function checkAndConsumeQuota(
       planId,
       reason:
         planCfg.videosPerDay === 0
-          ? `A geração de vídeos está disponível a partir do plano NemoAI Pro (R$ 19,90/mês).`
+          ? 'A geração de vídeos está disponível a partir do plano NemoAI Pro (R$ 19,90/mês). Clique em "Fazer upgrade (Planos)" para liberar.'
           : `Você atingiu o limite de ${planCfg.videosPerDay} vídeos/dia do plano ${planCfg.name}.`,
     };
   }
