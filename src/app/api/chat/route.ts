@@ -635,7 +635,7 @@ async function generateOpenAiImage(
       }
 
       const item = Array.isArray(data?.data) ? data.data[0] : undefined;
-      if (typeof item?.b64_json === 'string' && item.b64_json.length > 50) {
+            if (typeof item?.b64_json === 'string' && item.b64_json.length > 50) {
         return {
           dataUrl: `data:image/png;base64,${item.b64_json}`,
           modelUsed: `openai:${modelName}`,
@@ -1336,7 +1336,8 @@ async function describeAttachedPhotoForEdit(
       temperature: 0.25,
       max_tokens: 220,
     });
-    const out = res.choices[0]?.message?.content?.trim();
+    const out = res.choices[0]?.messa
+    ge?.content?.trim();
     if (out) return out;
   } catch {}
   return '';
@@ -1348,6 +1349,7 @@ async function generateCloudflareImg2Img(
 ): Promise<{ dataUrl?: string; error?: string }> {
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
   const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
+  const configuredModel = process.env.CLOUDFLARE_IMG2IMG_MODEL?.trim();
 
   if (!accountId || !apiToken) {
     return {
@@ -1355,9 +1357,15 @@ async function generateCloudflareImg2Img(
     };
   }
 
+  if (!configuredModel) {
+    return {
+      error: 'CLOUDFLARE_IMG2IMG_MODEL não configurado.',
+    };
+  }
+
   try {
     const resp = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/runwayml/stable-diffusion-v1-5-img2img`,
+      `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${configuredModel}`,
       {
         method: 'POST',
         headers: {
@@ -1761,7 +1769,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO (OpenAI + Cloudflare + AI Horde + Novita + Venice + Custom) ---------------- */
+    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO ---------------- */
     const cleanNoTag = cleanMessage
       .replace(/\[Imagem anexada:[^\]]*\]/gi, '')
       .trim();
@@ -1844,7 +1852,7 @@ export async function POST(req: NextRequest) {
       }
 
       let finalImageUrl: string | undefined;
-      let providerUsed = 'openai';
+      let providerUsed = 'aihorde';
       let lastError: string | undefined;
 
       const recordError = (err?: string) => {
@@ -1854,41 +1862,15 @@ export async function POST(req: NextRequest) {
       };
 
       if (parsedImage && !nsfwNeeded) {
-        // Edição de foto normal: OpenAI edits -> Cloudflare img2img -> AI Horde img2img -> Novita img2img
-        if (process.env.OPENAI_API_KEY?.trim()) {
-          const oaEdit = await generateOpenAiImage(englishPrompt, parsedImage);
-          providerUsed = oaEdit.modelUsed;
-          if (oaEdit.dataUrl) {
-            finalImageUrl = oaEdit.dataUrl;
-          } else {
-            recordError(oaEdit.error);
-          }
-        }
-
-        if (!finalImageUrl) {
-          const cfEdit = await generateCloudflareImg2Img(
-            englishPrompt,
-            parsedImage.bytes
-          );
-          providerUsed = 'cf-sd-1.5-img2img';
-          if (cfEdit.dataUrl) {
-            finalImageUrl = cfEdit.dataUrl;
-          } else {
-            recordError(cfEdit.error);
-          }
-        }
-
-        if (!finalImageUrl) {
-          const hordeEdit = await generateAiHordeImage(englishPrompt, {
-            nsfw: false,
-            incomingBase64: parsedImage.base64,
-          });
-          providerUsed = hordeEdit.modelUsed;
-          if (hordeEdit.dataUrl) {
-            finalImageUrl = hordeEdit.dataUrl;
-          } else {
-            recordError(hordeEdit.error);
-          }
+        const hordeEdit = await generateAiHordeImage(englishPrompt, {
+          nsfw: false,
+          incomingBase64: parsedImage.base64,
+        });
+        providerUsed = hordeEdit.modelUsed;
+        if (hordeEdit.dataUrl) {
+          finalImageUrl = hordeEdit.dataUrl;
+        } else {
+          recordError(hordeEdit.error);
         }
 
         if (!finalImageUrl && process.env.NOVITA_API_KEY?.trim()) {
@@ -1903,8 +1885,30 @@ export async function POST(req: NextRequest) {
             recordError(novitaEdit.error);
           }
         }
+
+        if (!finalImageUrl && process.env.OPENAI_API_KEY?.trim()) {
+          const oaEdit = await generateOpenAiImage(englishPrompt, parsedImage);
+          providerUsed = oaEdit.modelUsed;
+          if (oaEdit.dataUrl) {
+            finalImageUrl = oaEdit.dataUrl;
+          } else {
+            recordError(oaEdit.error);
+          }
+        }
+
+        if (!finalImageUrl && process.env.CLOUDFLARE_IMG2IMG_MODEL?.trim()) {
+          const cfEdit = await generateCloudflareImg2Img(
+            englishPrompt,
+            parsedImage.bytes
+          );
+          providerUsed = `cf:${process.env.CLOUDFLARE_IMG2IMG_MODEL.trim()}`;
+          if (cfEdit.dataUrl) {
+            finalImageUrl = cfEdit.dataUrl;
+          } else {
+            recordError(cfEdit.error);
+          }
+        }
       } else if (!incomingImage && !nsfwNeeded) {
-        // Imagem normal do zero: Cloudflare Flux -> OpenAI -> Endpoint customizado -> Novita -> AI Horde -> Venice
         const cfImg = await generateCloudflareFluxImage(englishPrompt);
         providerUsed = 'cf-flux-1-schnell';
         if (cfImg.dataUrl) {
@@ -1970,10 +1974,8 @@ export async function POST(req: NextRequest) {
             finalImageUrl = veniceRes.dataUrl;
           } else {
             recordError(veniceRes.error);
-          }
-        }
+                    }
       } else {
-        // Conteúdo adulto ou edição em contexto adulto: AI Horde -> Novita -> Venice
         const hordeRes = await generateAiHordeImage(englishPrompt, {
           nsfw: true,
           incomingBase64: parsedImage?.base64 || null,
@@ -2200,4 +2202,5 @@ export async function POST(req: NextRequest) {
         : err.message;
     return NextResponse.json({ error: errorMessage }, { status: 500 });
   }
-}
+  }
+  
