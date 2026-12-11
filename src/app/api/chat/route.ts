@@ -48,6 +48,13 @@ function isExplicitContentError(message?: string): boolean {
   return /nsfw|explicit|adult|sexual|nudity|inappropriate|safety/i.test(message);
 }
 
+const UNLIMITED_EMAILS = new Set(['neemyasrocha@gmail.com']);
+
+function isUnlimitedUser(email: string | undefined): boolean {
+  if (!email) return false;
+  return UNLIMITED_EMAILS.has(email.trim().toLowerCase());
+}
+
 async function checkAndConsumeQuota(
   sb: SupabaseClient | null,
   userId: string | undefined,
@@ -58,6 +65,13 @@ async function checkAndConsumeQuota(
   planId: PlanId;
   reason?: string;
 }> {
+  if (isUnlimitedUser(email)) {
+    return {
+      allowed: true,
+      planId: 'pro',
+    };
+  }
+
   if (!sb || !isUuid(userId)) {
     return {
       allowed: false,
