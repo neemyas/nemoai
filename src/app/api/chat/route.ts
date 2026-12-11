@@ -550,15 +550,34 @@ function stripDataUrlPrefix(dataUrl: string): string {
   return commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
 }
 
-async function generateAiHordeImage(
-  englishPrompt: string,
-  incomingImage?: string | null
+const DEFAULT_HORDE_MODELS = [
+  "ICBINP - I Can't Believe It's Not Photography",
+  'Realistic Vision',
+];
+
+async function cancelAiHordeJob(jobId: string, apiKey: string): Promise<void> {
+  try {
+    await fetch(
+      `https://aihorde.net/api/v2/generate/status/${encodeURIComponent(jobId)}`,
+      {
+        method: 'DELETE',
+        headers: {
+          apikey: apiKey,
+          'Client-Agent': 'NemoAI:1.0:nemoai-two.vercel.app',
+        },
+        signal: AbortSignal.timeout(4_000),
+      }
+    );
+  } catch {}
+}
+
+async function runSingleHordeModelAttempt(
+  modelName: string,
+  fullPrompt: string,
+  apiKey: string,
+  incomingImage?: string | null,
+  maxWaitMs = 14_000
 ): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
-  const apiKey = process.env.AI_HORDE_API_KEY?.trim() || '0000000000';
-  const preferredModel = process.env.AI_HORDE_MODEL?.trim() || '';
-
-  const fullPrompt = `${englishPrompt}, ultra detailed, photorealistic, sharp focus, 8k uhd ### blurry, deformed, bad anatomy, low quality, watermark, text`;
-
   const bodyPayload: Record<string, unknown> = {
     prompt: fullPrompt,
     nsfw: true,
@@ -567,11 +586,11 @@ async function generateAiHordeImage(
     censor_nsfw: false,
     r2: true,
     shared: false,
-    ...(preferredModel ? { models: [preferredModel] } : {}),
+    models: [modelName],
     params: {
       sampler_name: 'k_euler_a',
       cfg_scale: 7,
-      steps: 20,
+      steps: 26,
       width: 512,
       height: 512,
       n: 1,
@@ -589,8 +608,6 @@ async function generateAiHordeImage(
       : {}),
   };
 
-  const labelModel = preferredModel || 'auto-worker';
-
   try {
     const submitResp = await fetch(
       'https://aihorde.net/api/v2/generate/async',
@@ -601,7 +618,7 @@ async function generateAiHordeImage(
           'Client-Agent': 'NemoAI:1.0:nemoai-two.vercel.app',
           'Content-Type': 'application/json',
         },
-        signal: AbortSignal.timeout(12_000),
+        signal: AbortSignal.timeout(10_000),
         body: JSON.stringify(bodyPayload),
       }
     );
@@ -609,17 +626,17 @@ async function generateAiHordeImage(
     const submitData = await submitResp.json().catch(() => ({}));
     if (!submitResp.ok || !submitData?.id) {
       return {
-        modelUsed: `aihorde:${labelModel}`,
+        modelUsed: `aihorde:${modelName}`,
         error:
           submitData?.message ||
-          `Erro ao enviar pedido para o AI Horde (HTTP ${submitResp.status})`,
+          `Erro ao enviar pedido para ${modelName} (HTTP ${submitResp.status})`,
       };
     }
 
     const jobId = String(submitData.id);
     const startedAt = Date.now();
 
-    while (Date.now() - startedAt < 24_000) {
+    while (Date.now() - startedAt < maxWaitMs) {
       await new Promise((r) => setTimeout(r, 2000));
 
       const checkResp = await fetch(
@@ -628,7 +645,7 @@ async function generateAiHordeImage(
           headers: {
             'Client-Agent': 'NemoAI:1.0:nemoai-two.vercel.app',
           },
-          signal: AbortSignal.timeout(8_000),
+          signal: AbortSignal.timeout(6_000),
         }
       );
 
@@ -636,9 +653,10 @@ async function generateAiHordeImage(
       const checkData = await checkResp.json().catch(() => ({}));
 
       if (checkData?.faulted) {
+        await cancelAiHordeJob(jobId, apiKey);
         return {
-          modelUsed: `aihorde:${labelModel}`,
-          error: 'O worker do AI Horde falhou ao processar a imagem.',
+          modelUsed: `aihorde:${modelName}`,
+          error: `O worker falhou no modelo ${modelName}.`,
         };
       }
 
@@ -649,7 +667,7 @@ async function generateAiHordeImage(
             headers: {
               'Client-Agent': 'NemoAI:1.0:nemoai-two.vercel.app',
             },
-            signal: AbortSignal.timeout(10_000),
+            signal: AbortSignal.timeout(8_000),
           }
         );
 
@@ -659,12 +677,12 @@ async function generateAiHordeImage(
           : undefined;
         const imgVal = typeof gen?.img === 'string' ? gen.img : undefined;
         const workerModel =
-          typeof gen?.model === 'string' ? gen.model : labelModel;
+          typeof gen?.model === 'string' ? gen.model : modelName;
 
         if (imgVal) {
           if (imgVal.startsWith('http')) {
             const imgFileResp = await fetch(imgVal, {
-              signal: AbortSignal.timeout(10_000),
+              signal: AbortSignal.timeout(8_000),
             });
             if (imgFileResp.ok) {
               const contentType =
@@ -691,23 +709,75 @@ async function generateAiHordeImage(
 
         return {
           modelUsed: `aihorde:${workerModel}`,
-          error: 'AI Horde finalizou sem retornar imagem.',
+          error: `Modelo ${workerModel} finalizou sem retornar imagem.`,
         };
       }
     }
 
+    await cancelAiHordeJob(jobId, apiKey);
     return {
-      modelUsed: `aihorde:${labelModel}`,
-      error:
-        'A fila gratuita do AI Horde está lenta agora. Tente novamente em instantes.',
+      modelUsed: `aihorde:${modelName}`,
+      error: `Tempo esgotado na fila do modelo ${modelName}.`,
     };
   } catch (err: unknown) {
     return {
-      modelUsed: `aihorde:${labelModel}`,
+      modelUsed: `aihorde:${modelName}`,
       error:
-        err instanceof Error ? err.message : 'Erro ao conectar com o AI Horde.',
+        err instanceof Error
+          ? err.message
+          : `Erro ao conectar no modelo ${modelName}.`,
     };
   }
+}
+
+async function generateAiHordeImage(
+  englishPrompt: string,
+  incomingImage?: string | null
+): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
+  const apiKey = process.env.AI_HORDE_API_KEY?.trim() || '0000000000';
+
+  const modelA =
+    process.env.AI_HORDE_MODEL_A?.trim() ||
+    process.env.AI_HORDE_MODEL?.trim() ||
+    DEFAULT_HORDE_MODELS[0];
+  const modelB =
+    process.env.AI_HORDE_MODEL_B?.trim() || DEFAULT_HORDE_MODELS[1];
+
+  const modelsToTry = Array.from(new Set([modelA, modelB].filter(Boolean)));
+
+  const negativePrompt =
+    'scene, full body, bottle, cartoon, anime, 3d render, painting, text, watermark, blurry, lowres, extra limbs, bad anatomy, deformed';
+
+  const fullPrompt = `${englishPrompt}, raw candid photography, detailed skin texture, soft natural lighting, 85mm lens, shallow depth of field, photorealistic, sharp focus ### ${negativePrompt}`;
+
+  let lastResult: { dataUrl?: string; modelUsed: string; error?: string } = {
+    modelUsed: `aihorde:${modelsToTry[0]}`,
+    error: 'Não foi possível gerar a imagem na fila gratuita do AI Horde.',
+  };
+
+  for (let i = 0; i < modelsToTry.length; i++) {
+    const modelName = modelsToTry[i];
+    const waitBudget = i === 0 ? 15_000 : 14_000;
+    const attemptRes = await runSingleHordeModelAttempt(
+      modelName,
+      fullPrompt,
+      apiKey,
+      incomingImage,
+      waitBudget
+    );
+
+    if (attemptRes.dataUrl) {
+      return attemptRes;
+    }
+    lastResult = attemptRes;
+  }
+
+  return {
+    modelUsed: lastResult.modelUsed,
+    error:
+      lastResult.error ||
+      'A fila gratuita dos dois modelos do AI Horde está cheia agora. Tente novamente em instantes.',
+  };
 }
 
 async function describeAttachedPhotoForEdit(
@@ -1099,7 +1169,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO (AI Horde -> Cloudflare Fallback) ---------------- */
+    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO (AI Horde Dual-Model -> Cloudflare Fallback) ---------------- */
     const cleanNoTag = cleanMessage
       .replace(/\[Imagem anexada:[^\]]*\]/gi, '')
       .trim();
@@ -1166,7 +1236,7 @@ export async function POST(req: NextRequest) {
                 {
                   role: 'system',
                   content:
-                    'Translate the image description into English for photorealistic image generation. Keep every concrete detail. Return ONLY the English prompt, max 60 words.',
+                    'Translate the image request into explicit, direct English photography tags for photorealistic image generation (e.g. close-up framing, subject details, lighting, camera lens). Keep every concrete detail. Return ONLY the English prompt tags, max 60 words.',
                 },
                 { role: 'user', content: englishPrompt },
               ],
