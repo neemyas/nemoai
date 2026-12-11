@@ -138,6 +138,42 @@ function buildDownloadHref(imageSrc: string, downloadUrl?: string): string {
   return `${imageSrc}${imageSrc.includes('?') ? '&' : '?'}dl=1`;
 }
 
+function compressImageFile(file: File, maxSide = 1024, quality = 0.8): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Falha ao ler imagem.'));
+    reader.onload = () => {
+      const rawDataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!rawDataUrl) {
+        reject(new Error('Imagem inválida.'));
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => resolve(rawDataUrl);
+      img.onload = () => {
+        const w = img.width || maxSide;
+        const h = img.height || maxSide;
+        const scale = Math.min(1, maxSide / Math.max(w, h));
+        const targetW = Math.max(1, Math.round(w * scale));
+        const targetH = Math.max(1, Math.round(h * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawDataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 function isSafeUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
@@ -299,6 +335,7 @@ export default function NemoAIPage() {
 
   const [currentPlan, setCurrentPlan] = useState<PlanId>('free');
   const [plansModalOpen, setPlansModalOpen] = useState(false);
+  const [quotaNotice, setQuotaNotice] = useState('');
   const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [checkoutError, setCheckoutError] = useState('');
   const [pixData, setPixData] = useState<{
@@ -547,6 +584,7 @@ export default function NemoAIPage() {
         if (data?.plan && data.plan !== 'free' && data.plan !== currentPlan) {
           setCurrentPlan(data.plan as PlanId);
           setPixData(null);
+          setQuotaNotice('');
           setPlansModalOpen(false);
         }
       } catch {}
@@ -862,6 +900,31 @@ export default function NemoAIPage() {
       return;
     }
 
+    if (file.type.startsWith('image/')) {
+      try {
+        const compressedDataUrl = await compressImageFile(file, 1024, 0.8);
+        setAttachedFile({
+          name: file.name,
+          type: 'image/jpeg',
+          size: compressedDataUrl.length,
+          dataUrl: compressedDataUrl,
+        });
+      } catch {
+        const reader = new FileReader();
+        reader.onload = () => {
+          setAttachedFile({
+            name: file.name,
+            type: file.type || 'image/jpeg',
+            size: file.size,
+            dataUrl: typeof reader.result === 'string' ? reader.result : undefined,
+          });
+        };
+        reader.readAsDataURL(file);
+      }
+      e.target.value = '';
+      return;
+    }
+
     const isTextLike =
       file.type.startsWith('text/') ||
       /\.(txt|md|json|csv|js|jsx|ts|tsx|py|html|css|sql|xml|yaml|yml|log|env|sh|ps1)$/i.test(
@@ -1128,29 +1191,50 @@ export default function NemoAIPage() {
           memoryEnabled: memoryActive,
           memoryIndefinite: memoryActive,
           memoryNotes: memoryActive ? memoryNotes : [],
-          file: options?.filePayload
-            ? {
-                name: options.filePayload.name,
-                type: options.filePayload.type,
-                size: options.filePayload.size,
-                textContent: options.filePayload.textContent,
-                dataUrl: options.filePayload.dataUrl,
-              }
-            : undefined,
+          file:
+            options?.filePayload && !options.imageSrc
+              ? {
+                  name: options.filePayload.name,
+                  type: options.filePayload.type,
+                  size: options.filePayload.size,
+                  textContent: options.filePayload.textContent,
+                  dataUrl: options.filePayload.dataUrl,
+                }
+              : undefined,
         }),
       });
 
-      const data = await res.json();
+      const rawTextResponse = await res.text();
+      let data: Record<string, unknown> = {};
+      try {
+        data = JSON.parse(rawTextResponse);
+      } catch {
+        data = {
+          error:
+            res.status === 413
+              ? 'Imagem muito pesada para enviar. Tente uma foto menor.'
+              : `Falha no servidor (HTTP ${res.status}).`,
+        };
+      }
 
-      if (data?.requiresUpgrade) {
-        setPlansModalOpen(true);
+      if (data?.requiresUpgrade || data?.quotaExhausted) {
+        const noticeMsg =
+          typeof data?.reply === 'string' && data.reply.trim()
+            ? data.reply.trim()
+            : 'Suas 3 imagens diárias do plano Grátis esgotaram hoje. Escolha um plano para continuar.';
+        setQuotaNotice(noticeMsg);
+        setTimeout(() => {
+          setPlansModalOpen(true);
+        }, 900);
       }
 
       generatedImageSrc =
-        data?.imageUrl ||
-        data?.image ||
-        data?.dataUrl ||
-        (data?.base64 ? `data:image/png;base64,${data.base64}` : undefined);
+        (typeof data?.imageUrl === 'string' ? data.imageUrl : undefined) ||
+        (typeof data?.image === 'string' ? data.image : undefined) ||
+        (typeof data?.dataUrl === 'string' ? data.dataUrl : undefined) ||
+        (typeof data?.base64 === 'string'
+          ? `data:image/png;base64,${data.base64}`
+          : undefined);
 
       generatedDownloadUrl =
         typeof data?.downloadUrl === 'string' ? data.downloadUrl : undefined;
@@ -1168,19 +1252,24 @@ export default function NemoAIPage() {
       }
 
       const rawReply =
-        data?.reply ||
-        data?.response ||
-        data?.message ||
-        data?.content ||
+        (typeof data?.reply === 'string' ? data.reply : undefined) ||
+        (typeof data?.response === 'string' ? data.response : undefined) ||
+        (typeof data?.message === 'string' ? data.message : undefined) ||
+        (typeof data?.content === 'string' ? data.content : undefined) ||
         (generatedVideoSrc
           ? 'Vídeo pronto:'
           : generatedImageSrc
             ? 'Imagem gerada:'
-            : data?.error) ||
+            : typeof data?.error === 'string'
+              ? data.error
+              : undefined) ||
         'Sem resposta.';
 
       replyText = String(rawReply);
-      if (isUuid(data?.conversationId)) {
+      if (
+        typeof data?.conversationId === 'string' &&
+        isUuid(data.conversationId)
+      ) {
         returnedConvId = data.conversationId;
       }
 
@@ -1285,7 +1374,7 @@ export default function NemoAIPage() {
     );
     const wantsImageGen =
       activeMode === 'Imagem' ||
-      /^\/?(imagem|gerar imagem|crie uma imagem|gera uma imagem)\b/i.test(
+      /^\/?(imagem|gerar imagem|crie uma imagem|gera uma imagem|envie uma imagem|mande uma imagem)\b/i.test(
         rawText
       );
     const wantsVideoGen = activeMode === 'Vídeo';
@@ -1522,12 +1611,19 @@ export default function NemoAIPage() {
                   setPlansModalOpen(false);
                   setPixData(null);
                   setCheckoutError('');
+                  setQuotaNotice('');
                 }}
                 className="p-1.5 rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-white"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {quotaNotice && (
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs sm:text-sm text-amber-200">
+                {quotaNotice}
+              </div>
+            )}
 
             {pixData ? (
               <div className="rounded-xl border border-emerald-500/40 bg-zinc-950 p-4 sm:p-6 flex flex-col items-center text-center space-y-4">
@@ -1719,6 +1815,7 @@ export default function NemoAIPage() {
             type="button"
             onClick={() => {
               setSidebarOpen(false);
+              setQuotaNotice('');
               setPlansModalOpen(true);
             }}
             className="w-full flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500/20 to-emerald-500/20 border border-amber-500/40 hover:border-amber-400 text-amber-200 px-3 py-2 text-xs font-semibold transition"
@@ -1828,7 +1925,10 @@ export default function NemoAIPage() {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setPlansModalOpen(true)}
+              onClick={() => {
+                setQuotaNotice('');
+                setPlansModalOpen(true);
+              }}
               className="flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 transition"
             >
               <Crown className="w-3.5 h-3.5 text-amber-400" />
@@ -1873,8 +1973,8 @@ export default function NemoAIPage() {
                   Como posso ajudar hoje?
                 </h2>
                 <p className="text-xs text-zinc-400">
-                  Digite, gere imagens em HD com Flux, crie vídeos ou toque no
-                  microfone para falar.
+                  Digite, envie uma foto para editar, gere imagens em HD, crie
+                  vídeos ou toque no microfone para falar.
                 </p>
               </div>
             )}
@@ -2078,10 +2178,10 @@ export default function NemoAIPage() {
                 recording
                   ? 'Gravando áudio... toque no quadrado para enviar'
                   : mode === 'Imagem'
-                    ? 'Descreva a imagem em HD que deseja gerar...'
+                    ? 'Descreva a imagem ou edição desejada...'
                     : mode === 'Vídeo'
                       ? 'Descreva o vídeo que deseja gerar...'
-                      : 'Digite ou grave um áudio para o NemoAI...'
+                      : 'Digite, anexe uma foto ou grave um áudio...'
               }
               className="flex-1 min-w-0 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-emerald-400"
             />
