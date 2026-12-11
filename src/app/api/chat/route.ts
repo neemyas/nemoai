@@ -545,205 +545,166 @@ function stripMediaPrefix(text: string): string {
   );
 }
 
-function extractImageFromApiPayload(data: unknown): string | undefined {
-  if (!data || typeof data !== 'object') return undefined;
-  const obj = data as Record<string, unknown>;
-
-  if (typeof obj.imageUrl === 'string' && obj.imageUrl.length > 10) {
-    return obj.imageUrl;
-  }
-  if (typeof obj.image_url === 'string' && obj.image_url.length > 10) {
-    return obj.image_url;
-  }
-  if (typeof obj.dataUrl === 'string' && obj.dataUrl.length > 10) {
-    return obj.dataUrl;
-  }
-  if (typeof obj.image === 'string' && obj.image.length > 10) {
-    return obj.image.startsWith('data:') || obj.image.startsWith('http')
-      ? obj.image
-      : `data:image/png;base64,${obj.image}`;
-  }
-  if (typeof obj.base64 === 'string' && obj.base64.length > 20) {
-    return `data:image/png;base64,${obj.base64}`;
-  }
-
-  if (Array.isArray(obj.images) && obj.images.length > 0) {
-    const firstImg = obj.images[0];
-    if (typeof firstImg === 'string' && firstImg.length > 20) {
-      return firstImg.startsWith('data:') || firstImg.startsWith('http')
-        ? firstImg
-        : `data:image/png;base64,${firstImg}`;
-    }
-    if (firstImg && typeof firstImg === 'object') {
-      const item = firstImg as Record<string, unknown>;
-      if (typeof item.b64_json === 'string' && item.b64_json.length > 20) {
-        return `data:image/png;base64,${item.b64_json}`;
-      }
-      if (typeof item.url === 'string' && item.url.length > 10) {
-        return item.url;
-      }
-    }
-  }
-
-  if (Array.isArray(obj.data) && obj.data.length > 0) {
-    const first = obj.data[0] as Record<string, unknown>;
-    if (typeof first?.b64_json === 'string' && first.b64_json.length > 20) {
-      return `data:image/png;base64,${first.b64_json}`;
-    }
-    if (typeof first?.url === 'string' && first.url.length > 10) {
-      return first.url;
-    }
-  }
-
-  return undefined;
+function stripDataUrlPrefix(dataUrl: string): string {
+  const commaIdx = dataUrl.indexOf(',');
+  return commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
 }
 
-async function generateVeniceImageOrEdit(
-  prompt: string,
+async function generateAiHordeImage(
+  englishPrompt: string,
   incomingImage?: string | null
 ): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
-  const veniceKey = process.env.VENICE_API_KEY?.trim();
-  const modelUsed =
-    process.env.VENICE_IMAGE_MODEL?.trim() || 'venice-sd35';
+  const apiKey = process.env.AI_HORDE_API_KEY?.trim() || '0000000000';
+  const preferredModel =
+    process.env.AI_HORDE_MODEL?.trim() || 'Deliberate';
 
-  if (!veniceKey) {
-    return {
-      modelUsed,
-      error: 'VENICE_API_KEY não configurada na Vercel.',
-    };
-  }
+  const fullPrompt = `${englishPrompt}, ultra detailed, photorealistic, sharp focus, 8k uhd ### blurry, deformed, bad anatomy, low quality, watermark, text`;
 
-  const endpoint = incomingImage
-    ? process.env.VENICE_EDIT_URL?.trim() ||
-      'https://api.venice.ai/api/v1/image/edit'
-    : 'https://api.venice.ai/api/v1/image/generate';
+  const bodyPayload: Record<string, unknown> = {
+    prompt: fullPrompt,
+    nsfw: true,
+    trusted_workers: false,
+    slow_workers: true,
+    censor_nsfw: false,
+    r2: true,
+    shared: false,
+    models: [preferredModel],
+    params: {
+      sampler_name: 'k_euler_a',
+      cfg_scale: 7,
+      steps: 25,
+      width: 512,
+      height: 768,
+      n: 1,
+      ...(incomingImage
+        ? {
+            denoising_strength: 0.62,
+          }
+        : {}),
+    },
+    ...(incomingImage
+      ? {
+          source_image: stripDataUrlPrefix(incomingImage),
+          source_processing: 'img2img',
+        }
+      : {}),
+  };
 
-  const payload: Record<string, unknown> = incomingImage
-    ? {
-        image: incomingImage,
-        prompt,
-        ...(process.env.VENICE_EDIT_MODEL?.trim()
-          ? { model: process.env.VENICE_EDIT_MODEL.trim() }
-          : {}),
+  try {
+    const submitResp = await fetch(
+      'https://aihorde.net/api/v2/generate/async',
+      {
+        method: 'POST',
+        headers: {
+          apikey: apiKey,
+          'Client-Agent': 'NemoAI:1.0:nemoai-two.vercel.app',
+          'Content-Type': 'application/json',
+        },
+        signal: AbortSignal.timeout(15_000),
+        body: JSON.stringify(bodyPayload),
       }
-    : {
-        model: modelUsed,
-        prompt,
-        width: 1024,
-        height: 1024,
-        safe_mode: false,
-        hide_watermark: true,
-        return_binary: false,
-      };
+    );
 
-  try {
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${veniceKey}`,
-        'Content-Type': 'application/json',
-      },
-      signal: AbortSignal.timeout(35_000),
-      body: JSON.stringify(payload),
-    });
-
-    const contentType = resp.headers.get('content-type') || '';
-    if (resp.ok && contentType.startsWith('image/')) {
-      const buf = Buffer.from(await resp.arrayBuffer());
+    const submitData = await submitResp.json().catch(() => ({}));
+    if (!submitResp.ok || !submitData?.id) {
       return {
-        dataUrl: `data:${contentType};base64,${buf.toString('base64')}`,
-        modelUsed,
+        modelUsed: `aihorde:${preferredModel}`,
+        error:
+          submitData?.message ||
+          `Erro ao enviar pedido para o AI Horde (HTTP ${submitResp.status})`,
       };
     }
 
-    const rawText = await resp.text();
-    let parsed: Record<string, unknown> = {};
-    try {
-      parsed = JSON.parse(rawText);
-    } catch {}
+    const jobId = String(submitData.id);
+    const startedAt = Date.now();
 
-    if (!resp.ok) {
-      const errObj = parsed?.error as Record<string, unknown> | string | undefined;
-      const errMsg =
-        (typeof errObj === 'object' && errObj?.message
-          ? String(errObj.message)
-          : typeof errObj === 'string'
-            ? errObj
-            : undefined) ||
-        (typeof parsed?.message === 'string' ? parsed.message : undefined) ||
-        rawText.slice(0, 260) ||
-        `Erro Venice (HTTP ${resp.status})`;
-      return { modelUsed, error: `${errMsg} (HTTP ${resp.status})` };
-    }
+    while (Date.now() - startedAt < 45_000) {
+      await new Promise((r) => setTimeout(r, 2500));
 
-    const img = extractImageFromApiPayload(parsed);
-    if (img) {
-      return { dataUrl: img, modelUsed };
+      const checkResp = await fetch(
+        `https://aihorde.net/api/v2/generate/check/${encodeURIComponent(jobId)}`,
+        {
+          headers: {
+            'Client-Agent': 'NemoAI:1.0:nemoai-two.vercel.app',
+          },
+          signal: AbortSignal.timeout(10_000),
+        }
+      );
+
+      if (!checkResp.ok) continue;
+      const checkData = await checkResp.json().catch(() => ({}));
+
+      if (checkData?.faulted) {
+        return {
+          modelUsed: `aihorde:${preferredModel}`,
+          error: 'O worker do AI Horde falhou ao processar a imagem.',
+        };
+      }
+
+      if (checkData?.done) {
+        const statusResp = await fetch(
+          `https://aihorde.net/api/v2/generate/status/${encodeURIComponent(jobId)}`,
+          {
+            headers: {
+              'Client-Agent': 'NemoAI:1.0:nemoai-two.vercel.app',
+            },
+            signal: AbortSignal.timeout(12_000),
+          }
+        );
+
+        const statusData = await statusResp.json().catch(() => ({}));
+        const gen = Array.isArray(statusData?.generations)
+          ? statusData.generations[0]
+          : undefined;
+        const imgVal = typeof gen?.img === 'string' ? gen.img : undefined;
+        const workerModel =
+          typeof gen?.model === 'string' ? gen.model : preferredModel;
+
+        if (imgVal) {
+          if (imgVal.startsWith('http')) {
+            const imgFileResp = await fetch(imgVal, {
+              signal: AbortSignal.timeout(12_000),
+            });
+            if (imgFileResp.ok) {
+              const contentType =
+                imgFileResp.headers.get('content-type') || 'image/webp';
+              const buf = Buffer.from(await imgFileResp.arrayBuffer());
+              return {
+                dataUrl: `data:${contentType};base64,${buf.toString('base64')}`,
+                modelUsed: `aihorde:${workerModel}`,
+              };
+            }
+            return {
+              dataUrl: imgVal,
+              modelUsed: `aihorde:${workerModel}`,
+            };
+          }
+
+          return {
+            dataUrl: imgVal.startsWith('data:')
+              ? imgVal
+              : `data:image/webp;base64,${imgVal}`,
+            modelUsed: `aihorde:${workerModel}`,
+          };
+        }
+
+        return {
+          modelUsed: `aihorde:${preferredModel}`,
+          error: 'AI Horde finalizou sem retornar imagem.',
+        };
+      }
     }
 
     return {
-      modelUsed,
-      error: `Resposta do Venice sem imagem: ${rawText.slice(0, 180)}`,
+      modelUsed: `aihorde:${preferredModel}`,
+      error:
+        'A fila gratuita do AI Horde demorou mais de 45s. Tente novamente em instantes.',
     };
   } catch (err: unknown) {
     return {
-      modelUsed,
+      modelUsed: `aihorde:${preferredModel}`,
       error:
-        err instanceof Error ? err.message : 'Erro ao chamar a API do Venice.',
-    };
-  }
-}
-
-async function editImageViaCustomEndpoint(
-  incomingImage: string,
-  prompt: string
-): Promise<{ dataUrl?: string; error?: string }> {
-  const customEditUrl = (
-    process.env.IMAGE_EDIT_API_URL ||
-    process.env.IMAGE_GEN_API_URL ||
-    ''
-  ).trim();
-  if (!customEditUrl) {
-    return { error: 'Endpoint de edição não configurado.' };
-  }
-
-  try {
-    const resp = await fetch(customEditUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(30_000),
-      body: JSON.stringify({
-        image: incomingImage,
-        imageDataUrl: incomingImage,
-        prompt,
-      }),
-    });
-
-    if (!resp.ok) {
-      return { error: `Endpoint de edição retornou ${resp.status}.` };
-    }
-
-    const contentType = resp.headers.get('content-type') || '';
-    if (contentType.startsWith('image/')) {
-      const buf = Buffer.from(await resp.arrayBuffer());
-      return {
-        dataUrl: `data:${contentType};base64,${buf.toString('base64')}`,
-      };
-    }
-
-    const data = await resp.json().catch(() => ({}));
-    const urlOrData = extractImageFromApiPayload(data);
-    if (urlOrData) {
-      return { dataUrl: urlOrData };
-    }
-
-    return { error: 'Endpoint de edição não retornou imagem.' };
-  } catch (err: unknown) {
-    return {
-      error:
-        err instanceof Error
-          ? err.message
-          : 'Erro ao chamar endpoint de edição de imagem.',
+        err instanceof Error ? err.message : 'Erro ao conectar com o AI Horde.',
     };
   }
 }
@@ -760,7 +721,7 @@ async function describeAttachedPhotoForEdit(
         {
           role: 'system',
           content:
-            'Analyze the attached reference photo of the main person carefully (skin tone, ethnicity, face shape, eyes, eyebrows, nose, lips, curly/textured hair, mustache/goatee, expression, clothing, accessories). Write ONE realistic English photography prompt that places THIS exact described person on the LEFT side of the frame and fulfills the requested scene/companion on the RIGHT side of the frame, making sure the companion is distinctly different and never duplicated. Return ONLY the English prompt, max 95 words.',
+            'Analyze the attached reference photo of the main person carefully (skin tone, ethnicity, face shape, eyes, eyebrows, nose, lips, hair texture/style, facial hair, expression, clothing, accessories). Write ONE realistic English photography prompt that preserves this exact person and fulfills the user request. Return ONLY the English prompt, max 85 words.',
         },
         {
           role: 'user',
@@ -777,7 +738,7 @@ async function describeAttachedPhotoForEdit(
         },
       ] as never,
       temperature: 0.25,
-      max_tokens: 240,
+      max_tokens: 220,
     });
     const out = res.choices[0]?.message?.content?.trim();
     if (out) return out;
@@ -1137,7 +1098,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO (Venice prioritário sem mascarar erro) ---------------- */
+    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO (AI Horde -> Cloudflare Fallback) ---------------- */
     const cleanNoTag = cleanMessage
       .replace(/\[Imagem anexada:[^\]]*\]/gi, '')
       .trim();
@@ -1184,81 +1145,55 @@ export async function POST(req: NextRequest) {
       }
 
       const rawPrompt = stripMediaPrefix(cleanNoTag);
-      let finalImageUrl: string | undefined;
-      let providerUsed = 'venice';
-      let lastError: string | undefined;
-      const hasVeniceKey = Boolean(process.env.VENICE_API_KEY?.trim());
+      let englishPrompt = '';
 
-      if (hasVeniceKey) {
-        const veniceRes = await generateVeniceImageOrEdit(
-          rawPrompt || cleanNoTag,
-          incomingImage
-        );
-        providerUsed = `venice:${veniceRes.modelUsed}`;
-        if (veniceRes.dataUrl) {
-          finalImageUrl = veniceRes.dataUrl;
-        } else {
-          return NextResponse.json({
-            reply: `Erro na API do Venice: ${veniceRes.error || 'falha desconhecida.'}`,
-            conversationId: currentConvId,
-            modelUsed: providerUsed,
-          });
-        }
-      }
-
-      if (
-        !finalImageUrl &&
-        !hasVeniceKey &&
-        incomingImage &&
-        (process.env.IMAGE_EDIT_API_URL?.trim() ||
-          process.env.IMAGE_GEN_API_URL?.trim())
-      ) {
-        const customEdit = await editImageViaCustomEndpoint(
+      if (incomingImage) {
+        englishPrompt = await describeAttachedPhotoForEdit(
+          visionModel,
           incomingImage,
           rawPrompt || cleanNoTag
         );
-        providerUsed = 'custom-image-edit';
-        if (customEdit.dataUrl) {
-          finalImageUrl = customEdit.dataUrl;
-        } else {
-          lastError = customEdit.error || lastError;
+      }
+
+      if (!englishPrompt) {
+        englishPrompt = rawPrompt || cleanNoTag;
+        if (textModel && englishPrompt) {
+          try {
+            const promptRes = await groq.chat.completions.create({
+              model: textModel,
+              messages: [
+                {
+                  role: 'system',
+                  content:
+                    'Translate the image description into English for photorealistic image generation. Keep every concrete detail. Return ONLY the English prompt, max 60 words.',
+                },
+                { role: 'user', content: englishPrompt },
+              ],
+              temperature: 0.2,
+              max_tokens: 180,
+            });
+            const translated = promptRes.choices[0]?.message?.content?.trim();
+            if (translated) englishPrompt = translated;
+          } catch {}
         }
       }
 
-      if (!finalImageUrl && !hasVeniceKey) {
-        let englishPrompt = '';
+      let finalImageUrl: string | undefined;
+      let providerUsed = 'aihorde';
+      let lastError: string | undefined;
 
-        if (incomingImage) {
-          englishPrompt = await describeAttachedPhotoForEdit(
-            visionModel,
-            incomingImage,
-            rawPrompt || cleanNoTag
-          );
-        }
+      const hordeRes = await generateAiHordeImage(
+        englishPrompt,
+        incomingImage
+      );
+      providerUsed = hordeRes.modelUsed;
+      if (hordeRes.dataUrl) {
+        finalImageUrl = hordeRes.dataUrl;
+      } else {
+        lastError = hordeRes.error;
+      }
 
-        if (!englishPrompt) {
-          englishPrompt = rawPrompt || cleanNoTag;
-          if (textModel && englishPrompt) {
-            try {
-              const promptRes = await groq.chat.completions.create({
-                model: textModel,
-                messages: [
-                  {
-                    role: 'system',
-                    content:
-                      'Translate the image description into English for image generation. Keep every concrete detail. Return ONLY the English prompt, max 60 words.',
-                  },
-                  { role: 'user', content: englishPrompt },
-                ],
-                temperature: 0.2,
-                max_tokens: 180,
-              });
-              const translated = promptRes.choices[0]?.message?.content?.trim();
-              if (translated) englishPrompt = translated;
-            } catch {}
-          }
-        }
-
+      if (!finalImageUrl && !process.env.AI_HORDE_API_KEY?.trim()) {
         const cfImg = await generateCloudflareFluxImage(englishPrompt);
         providerUsed = 'cf-flux-1-schnell';
         if (cfImg.dataUrl) {
