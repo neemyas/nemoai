@@ -555,8 +555,7 @@ async function generateAiHordeImage(
   incomingImage?: string | null
 ): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
   const apiKey = process.env.AI_HORDE_API_KEY?.trim() || '0000000000';
-  const preferredModel =
-    process.env.AI_HORDE_MODEL?.trim() || 'Deliberate';
+  const preferredModel = process.env.AI_HORDE_MODEL?.trim() || '';
 
   const fullPrompt = `${englishPrompt}, ultra detailed, photorealistic, sharp focus, 8k uhd ### blurry, deformed, bad anatomy, low quality, watermark, text`;
 
@@ -568,13 +567,13 @@ async function generateAiHordeImage(
     censor_nsfw: false,
     r2: true,
     shared: false,
-    models: [preferredModel],
+    ...(preferredModel ? { models: [preferredModel] } : {}),
     params: {
       sampler_name: 'k_euler_a',
       cfg_scale: 7,
-      steps: 25,
+      steps: 20,
       width: 512,
-      height: 768,
+      height: 512,
       n: 1,
       ...(incomingImage
         ? {
@@ -590,6 +589,8 @@ async function generateAiHordeImage(
       : {}),
   };
 
+  const labelModel = preferredModel || 'auto-worker';
+
   try {
     const submitResp = await fetch(
       'https://aihorde.net/api/v2/generate/async',
@@ -600,7 +601,7 @@ async function generateAiHordeImage(
           'Client-Agent': 'NemoAI:1.0:nemoai-two.vercel.app',
           'Content-Type': 'application/json',
         },
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(12_000),
         body: JSON.stringify(bodyPayload),
       }
     );
@@ -608,7 +609,7 @@ async function generateAiHordeImage(
     const submitData = await submitResp.json().catch(() => ({}));
     if (!submitResp.ok || !submitData?.id) {
       return {
-        modelUsed: `aihorde:${preferredModel}`,
+        modelUsed: `aihorde:${labelModel}`,
         error:
           submitData?.message ||
           `Erro ao enviar pedido para o AI Horde (HTTP ${submitResp.status})`,
@@ -618,8 +619,8 @@ async function generateAiHordeImage(
     const jobId = String(submitData.id);
     const startedAt = Date.now();
 
-    while (Date.now() - startedAt < 45_000) {
-      await new Promise((r) => setTimeout(r, 2500));
+    while (Date.now() - startedAt < 24_000) {
+      await new Promise((r) => setTimeout(r, 2000));
 
       const checkResp = await fetch(
         `https://aihorde.net/api/v2/generate/check/${encodeURIComponent(jobId)}`,
@@ -627,7 +628,7 @@ async function generateAiHordeImage(
           headers: {
             'Client-Agent': 'NemoAI:1.0:nemoai-two.vercel.app',
           },
-          signal: AbortSignal.timeout(10_000),
+          signal: AbortSignal.timeout(8_000),
         }
       );
 
@@ -636,7 +637,7 @@ async function generateAiHordeImage(
 
       if (checkData?.faulted) {
         return {
-          modelUsed: `aihorde:${preferredModel}`,
+          modelUsed: `aihorde:${labelModel}`,
           error: 'O worker do AI Horde falhou ao processar a imagem.',
         };
       }
@@ -648,7 +649,7 @@ async function generateAiHordeImage(
             headers: {
               'Client-Agent': 'NemoAI:1.0:nemoai-two.vercel.app',
             },
-            signal: AbortSignal.timeout(12_000),
+            signal: AbortSignal.timeout(10_000),
           }
         );
 
@@ -658,12 +659,12 @@ async function generateAiHordeImage(
           : undefined;
         const imgVal = typeof gen?.img === 'string' ? gen.img : undefined;
         const workerModel =
-          typeof gen?.model === 'string' ? gen.model : preferredModel;
+          typeof gen?.model === 'string' ? gen.model : labelModel;
 
         if (imgVal) {
           if (imgVal.startsWith('http')) {
             const imgFileResp = await fetch(imgVal, {
-              signal: AbortSignal.timeout(12_000),
+              signal: AbortSignal.timeout(10_000),
             });
             if (imgFileResp.ok) {
               const contentType =
@@ -689,20 +690,20 @@ async function generateAiHordeImage(
         }
 
         return {
-          modelUsed: `aihorde:${preferredModel}`,
+          modelUsed: `aihorde:${workerModel}`,
           error: 'AI Horde finalizou sem retornar imagem.',
         };
       }
     }
 
     return {
-      modelUsed: `aihorde:${preferredModel}`,
+      modelUsed: `aihorde:${labelModel}`,
       error:
-        'A fila gratuita do AI Horde demorou mais de 45s. Tente novamente em instantes.',
+        'A fila gratuita do AI Horde está lenta agora. Tente novamente em instantes.',
     };
   } catch (err: unknown) {
     return {
-      modelUsed: `aihorde:${preferredModel}`,
+      modelUsed: `aihorde:${labelModel}`,
       error:
         err instanceof Error ? err.message : 'Erro ao conectar com o AI Horde.',
     };
