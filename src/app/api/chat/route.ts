@@ -567,6 +567,24 @@ function extractImageFromApiPayload(data: unknown): string | undefined {
     return `data:image/png;base64,${obj.base64}`;
   }
 
+  if (Array.isArray(obj.images) && obj.images.length > 0) {
+    const firstImg = obj.images[0];
+    if (typeof firstImg === 'string' && firstImg.length > 20) {
+      return firstImg.startsWith('data:') || firstImg.startsWith('http')
+        ? firstImg
+        : `data:image/png;base64,${firstImg}`;
+    }
+    if (firstImg && typeof firstImg === 'object') {
+      const item = firstImg as Record<string, unknown>;
+      if (typeof item.b64_json === 'string' && item.b64_json.length > 20) {
+        return `data:image/png;base64,${item.b64_json}`;
+      }
+      if (typeof item.url === 'string' && item.url.length > 10) {
+        return item.url;
+      }
+    }
+  }
+
   if (Array.isArray(obj.data) && obj.data.length > 0) {
     const first = obj.data[0] as Record<string, unknown>;
     if (typeof first?.b64_json === 'string' && first.b64_json.length > 20) {
@@ -615,6 +633,7 @@ async function generateVeniceImageOrEdit(
         height: 1024,
         safe_mode: false,
         hide_watermark: true,
+        return_binary: false,
       };
 
   try {
@@ -652,9 +671,9 @@ async function generateVeniceImageOrEdit(
             ? errObj
             : undefined) ||
         (typeof parsed?.message === 'string' ? parsed.message : undefined) ||
-        rawText.slice(0, 220) ||
-        `Erro Venice (${resp.status})`;
-      return { modelUsed, error: errMsg };
+        rawText.slice(0, 260) ||
+        `Erro Venice (HTTP ${resp.status})`;
+      return { modelUsed, error: `${errMsg} (HTTP ${resp.status})` };
     }
 
     const img = extractImageFromApiPayload(parsed);
@@ -664,7 +683,7 @@ async function generateVeniceImageOrEdit(
 
     return {
       modelUsed,
-      error: 'Resposta do Venice sem imagem.',
+      error: `Resposta do Venice sem imagem: ${rawText.slice(0, 180)}`,
     };
   } catch (err: unknown) {
     return {
@@ -1118,7 +1137,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO (Venice -> Custom/CF Fallback) ---------------- */
+    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO (Venice prioritário sem mascarar erro) ---------------- */
     const cleanNoTag = cleanMessage
       .replace(/\[Imagem anexada:[^\]]*\]/gi, '')
       .trim();
@@ -1168,8 +1187,9 @@ export async function POST(req: NextRequest) {
       let finalImageUrl: string | undefined;
       let providerUsed = 'venice';
       let lastError: string | undefined;
+      const hasVeniceKey = Boolean(process.env.VENICE_API_KEY?.trim());
 
-      if (process.env.VENICE_API_KEY?.trim()) {
+      if (hasVeniceKey) {
         const veniceRes = await generateVeniceImageOrEdit(
           rawPrompt || cleanNoTag,
           incomingImage
@@ -1178,12 +1198,17 @@ export async function POST(req: NextRequest) {
         if (veniceRes.dataUrl) {
           finalImageUrl = veniceRes.dataUrl;
         } else {
-          lastError = veniceRes.error;
+          return NextResponse.json({
+            reply: `Erro na API do Venice: ${veniceRes.error || 'falha desconhecida.'}`,
+            conversationId: currentConvId,
+            modelUsed: providerUsed,
+          });
         }
       }
 
       if (
         !finalImageUrl &&
+        !hasVeniceKey &&
         incomingImage &&
         (process.env.IMAGE_EDIT_API_URL?.trim() ||
           process.env.IMAGE_GEN_API_URL?.trim())
@@ -1200,7 +1225,7 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      if (!finalImageUrl) {
+      if (!finalImageUrl && !hasVeniceKey) {
         let englishPrompt = '';
 
         if (incomingImage) {
