@@ -100,40 +100,50 @@ async function checkAndConsumeQuota(
   }
 
   const planCfg = PLANS[planId] || PLANS.free;
+  const maxImages = planId === 'free' ? 3 : planCfg.imagesPerDay;
+  const maxVideos = planId === 'free' ? 0 : planCfg.videosPerDay;
+
   const isSameDay = data?.usage_date === today;
   const imagesToday = isSameDay ? Number(data?.images_today || 0) : 0;
   const videosToday = isSameDay ? Number(data?.videos_today || 0) : 0;
 
-  if (kind === 'image' && imagesToday >= planCfg.imagesPerDay) {
+  if (kind === 'image' && imagesToday >= maxImages) {
     return {
       allowed: false,
       planId,
-      reason: `Você atingiu o limite de ${planCfg.imagesPerDay} imagens gratuitas hoje no plano ${planCfg.name}. Clique em "Fazer upgrade (Planos)" para liberar mais imagens por dia.`,
+      reason: `Você atingiu o limite de ${maxImages} imagens gratuitas hoje no plano ${planCfg.name}. Clique em "Upgrade" para liberar mais imagens por dia.`,
     };
   }
 
-  if (kind === 'video' && videosToday >= planCfg.videosPerDay) {
+  if (kind === 'video' && videosToday >= maxVideos) {
     return {
       allowed: false,
       planId,
       reason:
-        planCfg.videosPerDay === 0
-          ? 'A geração de vídeos está disponível a partir do plano NemoAI Pro (R$ 19,90/mês). Clique em "Fazer upgrade (Planos)" para liberar.'
-          : `Você atingiu o limite de ${planCfg.videosPerDay} vídeos/dia do plano ${planCfg.name}.`,
+        maxVideos === 0
+          ? 'A geração de vídeos está disponível a partir do plano NemoAI Pro. Clique em "Upgrade" para liberar.'
+          : `Você atingiu o limite de ${maxVideos} vídeos/dia do plano ${planCfg.name}.`,
     };
   }
 
-  await sb.from('user_plans').upsert({
-    user_id: userId,
-    email: email || data?.email || null,
-    plan: planId,
-    status: 'active',
-    expires_at: planId === 'free' ? null : data?.expires_at || null,
-    images_today: kind === 'image' ? imagesToday + 1 : imagesToday,
-    videos_today: kind === 'video' ? videosToday + 1 : videosToday,
-    usage_date: today,
-    updated_at: new Date().toISOString(),
-  });
+  const { error: upsertErr } = await sb.from('user_plans').upsert(
+    {
+      user_id: userId,
+      email: email || data?.email || null,
+      plan: planId,
+      status: 'active',
+      expires_at: planId === 'free' ? null : data?.expires_at || null,
+      images_today: kind === 'image' ? imagesToday + 1 : imagesToday,
+      videos_today: kind === 'video' ? videosToday + 1 : videosToday,
+      usage_date: today,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'user_id' }
+  );
+
+  if (upsertErr) {
+    console.error('Erro ao gravar cota em user_plans:', upsertErr);
+  }
 
   return { allowed: true, planId };
 }
@@ -427,11 +437,11 @@ async function availableModelIds(): Promise<string[]> {
 }
 
 const IMAGE_WORD =
-  /\b(imagem|imagens|foto|fotos|figura|figuras|desenh\w*|ilustra\w*|arte|wallpaper|banner|retrato|capa)\b/i;
+  /\b(imagem|imagens|foto|fotos|figura|figuras|desenh\w*|ilustra\w*|arte|wallpaper|papel\s+de\s+parede|banner|retrato|capa|p[oô]ster|avatar|logo)\b/i;
 const IMAGE_VERB =
   /\b(gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|desenhar|manda|mandar|envia|enviar|quero|preciso|mostra|mostrar|monta|montar)\b/i;
 const IMAGE_DIRECT_PHRASE =
-  /\b(uma\s+foto\s+de|uma\s+imagem\s+de|um\s+desenho\s+de|uma\s+ilustra[çc][aã]o\s+de|uma\s+arte\s+de)\b/i;
+  /\b(uma\s+foto\s+de|uma\s+imagem\s+de|um\s+desenho\s+de|uma\s+ilustra[çc][aã]o\s+de|uma\s+arte\s+de|um\s+papel\s+de\s+parede)\b/i;
 
 const VIDEO_WORD =
   /\b(v[ií]deo|videos|v[ií]deos|clipe|clipes|anima[çc][ãa]o|anima[çc][õo]es|reel|reels|curta)\b/i;
@@ -448,11 +458,11 @@ function stripMediaPrefix(text: string): string {
         ''
       )
       .replace(
-        /^(?:uma?|o|a|uns|umas)\s+(?:imagem|foto|figura|ilustra[çc][aã]o|arte|retrato|capa|v[ií]deo|clipe|anima[çc][ãa]o)\s*(?:de|do|da|dos|das|com|sobre|representando)?\s*/i,
+        /^(?:uma?|o|a|uns|umas)\s+(?:imagem|foto|figura|ilustra[çc][aã]o|arte|retrato|capa|papel\s+de\s+parede|p[oô]ster|avatar|logo|v[ií]deo|clipe|anima[çc][ãa]o)\s*(?:de|do|da|dos|das|com|sobre|representando)?\s*/i,
         ''
       )
       .replace(
-        /^(?:imagem|foto|figura|ilustra[çc][aã]o|v[ií]deo|clipe|anima[çc][ãa]o)\s*(?:de|do|da|dos|das|com|sobre)?\s*[:\-]?\s*/i,
+        /^(?:imagem|foto|figura|ilustra[çc][aã]o|papel\s+de\s+parede|v[ií]deo|clipe|anima[çc][ãa]o)\s*(?:de|do|da|dos|das|com|sobre)?\s*[:\-]?\s*/i,
         ''
       )
       .trim() || text
