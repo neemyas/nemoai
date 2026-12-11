@@ -545,50 +545,147 @@ function stripMediaPrefix(text: string): string {
   );
 }
 
-async function describeAttachedPhotoForEdit(
-  visionModel: string,
-  incomingImage: string,
-  userRequest: string
-): Promise<string> {
+function extractImageFromApiPayload(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') return undefined;
+  const obj = data as Record<string, unknown>;
+
+  if (typeof obj.imageUrl === 'string' && obj.imageUrl.length > 10) {
+    return obj.imageUrl;
+  }
+  if (typeof obj.image_url === 'string' && obj.image_url.length > 10) {
+    return obj.image_url;
+  }
+  if (typeof obj.dataUrl === 'string' && obj.dataUrl.length > 10) {
+    return obj.dataUrl;
+  }
+  if (typeof obj.image === 'string' && obj.image.length > 10) {
+    return obj.image.startsWith('data:') || obj.image.startsWith('http')
+      ? obj.image
+      : `data:image/png;base64,${obj.image}`;
+  }
+  if (typeof obj.base64 === 'string' && obj.base64.length > 20) {
+    return `data:image/png;base64,${obj.base64}`;
+  }
+
+  if (Array.isArray(obj.data) && obj.data.length > 0) {
+    const first = obj.data[0] as Record<string, unknown>;
+    if (typeof first?.b64_json === 'string' && first.b64_json.length > 20) {
+      return `data:image/png;base64,${first.b64_json}`;
+    }
+    if (typeof first?.url === 'string' && first.url.length > 10) {
+      return first.url;
+    }
+  }
+
+  return undefined;
+}
+
+async function generateVeniceImageOrEdit(
+  prompt: string,
+  incomingImage?: string | null
+): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
+  const veniceKey = process.env.VENICE_API_KEY?.trim();
+  const modelUsed =
+    process.env.VENICE_IMAGE_MODEL?.trim() || 'venice-sd35';
+
+  if (!veniceKey) {
+    return {
+      modelUsed,
+      error: 'VENICE_API_KEY não configurada na Vercel.',
+    };
+  }
+
+  const endpoint = incomingImage
+    ? process.env.VENICE_EDIT_URL?.trim() ||
+      'https://api.venice.ai/api/v1/image/edit'
+    : 'https://api.venice.ai/api/v1/image/generate';
+
+  const payload: Record<string, unknown> = incomingImage
+    ? {
+        image: incomingImage,
+        prompt,
+        ...(process.env.VENICE_EDIT_MODEL?.trim()
+          ? { model: process.env.VENICE_EDIT_MODEL.trim() }
+          : {}),
+      }
+    : {
+        model: modelUsed,
+        prompt,
+        width: 1024,
+        height: 1024,
+        safe_mode: false,
+        hide_watermark: true,
+      };
+
   try {
-    const res = await groq.chat.completions.create({
-      model: visionModel,
-      messages: [
-        {
-          role: 'system',
-          content:
-            'Analyze the attached reference photo of the main person carefully (skin tone, ethnicity, face shape, eyes, eyebrows, nose, lips, curly/textured hair, mustache/goatee, expression, clothing, accessories). Write ONE realistic English photography prompt for Flux that places THIS exact described person on the LEFT side of the frame and fulfills the requested scene/companion on the RIGHT side of the frame, making sure the companion is distinctly different and never duplicated. Return ONLY the English prompt, max 95 words.',
-        },
-        {
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: `Requested scene/edit: ${userRequest}`,
-            },
-            {
-              type: 'image_url',
-              image_url: { url: incomingImage },
-            },
-          ],
-        },
-      ] as never,
-      temperature: 0.25,
-      max_tokens: 240,
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${veniceKey}`,
+        'Content-Type': 'application/json',
+      },
+      signal: AbortSignal.timeout(35_000),
+      body: JSON.stringify(payload),
     });
-    const out = res.choices[0]?.message?.content?.trim();
-    if (out) return out;
-  } catch {}
-  return '';
+
+    const contentType = resp.headers.get('content-type') || '';
+    if (resp.ok && contentType.startsWith('image/')) {
+      const buf = Buffer.from(await resp.arrayBuffer());
+      return {
+        dataUrl: `data:${contentType};base64,${buf.toString('base64')}`,
+        modelUsed,
+      };
+    }
+
+    const rawText = await resp.text();
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {}
+
+    if (!resp.ok) {
+      const errObj = parsed?.error as Record<string, unknown> | string | undefined;
+      const errMsg =
+        (typeof errObj === 'object' && errObj?.message
+          ? String(errObj.message)
+          : typeof errObj === 'string'
+            ? errObj
+            : undefined) ||
+        (typeof parsed?.message === 'string' ? parsed.message : undefined) ||
+        rawText.slice(0, 220) ||
+        `Erro Venice (${resp.status})`;
+      return { modelUsed, error: errMsg };
+    }
+
+    const img = extractImageFromApiPayload(parsed);
+    if (img) {
+      return { dataUrl: img, modelUsed };
+    }
+
+    return {
+      modelUsed,
+      error: 'Resposta do Venice sem imagem.',
+    };
+  } catch (err: unknown) {
+    return {
+      modelUsed,
+      error:
+        err instanceof Error ? err.message : 'Erro ao chamar a API do Venice.',
+    };
+  }
 }
 
 async function editImageViaCustomEndpoint(
   incomingImage: string,
   prompt: string
 ): Promise<{ dataUrl?: string; error?: string }> {
-  const customEditUrl = process.env.IMAGE_GEN_API_URL?.trim();
+  const customEditUrl = (
+    process.env.IMAGE_EDIT_API_URL ||
+    process.env.IMAGE_GEN_API_URL ||
+    ''
+  ).trim();
   if (!customEditUrl) {
-    return { error: 'IMAGE_GEN_API_URL não configurada.' };
+    return { error: 'Endpoint de edição não configurado.' };
   }
 
   try {
@@ -615,14 +712,9 @@ async function editImageViaCustomEndpoint(
       };
     }
 
-    const data = await resp.json();
-    const urlOrData =
-      data?.imageUrl ||
-      data?.image ||
-      data?.dataUrl ||
-      (data?.base64 ? `data:image/jpeg;base64,${data.base64}` : undefined);
-
-    if (typeof urlOrData === 'string' && urlOrData.length > 20) {
+    const data = await resp.json().catch(() => ({}));
+    const urlOrData = extractImageFromApiPayload(data);
+    if (urlOrData) {
       return { dataUrl: urlOrData };
     }
 
@@ -635,6 +727,43 @@ async function editImageViaCustomEndpoint(
           : 'Erro ao chamar endpoint de edição de imagem.',
     };
   }
+}
+
+async function describeAttachedPhotoForEdit(
+  visionModel: string,
+  incomingImage: string,
+  userRequest: string
+): Promise<string> {
+  try {
+    const res = await groq.chat.completions.create({
+      model: visionModel,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'Analyze the attached reference photo of the main person carefully (skin tone, ethnicity, face shape, eyes, eyebrows, nose, lips, curly/textured hair, mustache/goatee, expression, clothing, accessories). Write ONE realistic English photography prompt that places THIS exact described person on the LEFT side of the frame and fulfills the requested scene/companion on the RIGHT side of the frame, making sure the companion is distinctly different and never duplicated. Return ONLY the English prompt, max 95 words.',
+        },
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: `Requested scene/edit: ${userRequest}`,
+            },
+            {
+              type: 'image_url',
+              image_url: { url: incomingImage },
+            },
+          ],
+        },
+      ] as never,
+      temperature: 0.25,
+      max_tokens: 240,
+    });
+    const out = res.choices[0]?.message?.content?.trim();
+    if (out) return out;
+  } catch {}
+  return '';
 }
 
 async function generateCloudflareFluxImage(
@@ -989,7 +1118,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO ---------------- */
+    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO (Venice -> Custom/CF Fallback) ---------------- */
     const cleanNoTag = cleanMessage
       .replace(/\[Imagem anexada:[^\]]*\]/gi, '')
       .trim();
@@ -1037,17 +1166,37 @@ export async function POST(req: NextRequest) {
 
       const rawPrompt = stripMediaPrefix(cleanNoTag);
       let finalImageUrl: string | undefined;
+      let providerUsed = 'venice';
       let lastError: string | undefined;
 
-      if (incomingImage && process.env.IMAGE_GEN_API_URL?.trim()) {
+      if (process.env.VENICE_API_KEY?.trim()) {
+        const veniceRes = await generateVeniceImageOrEdit(
+          rawPrompt || cleanNoTag,
+          incomingImage
+        );
+        providerUsed = `venice:${veniceRes.modelUsed}`;
+        if (veniceRes.dataUrl) {
+          finalImageUrl = veniceRes.dataUrl;
+        } else {
+          lastError = veniceRes.error;
+        }
+      }
+
+      if (
+        !finalImageUrl &&
+        incomingImage &&
+        (process.env.IMAGE_EDIT_API_URL?.trim() ||
+          process.env.IMAGE_GEN_API_URL?.trim())
+      ) {
         const customEdit = await editImageViaCustomEndpoint(
           incomingImage,
           rawPrompt || cleanNoTag
         );
+        providerUsed = 'custom-image-edit';
         if (customEdit.dataUrl) {
           finalImageUrl = customEdit.dataUrl;
         } else {
-          lastError = customEdit.error;
+          lastError = customEdit.error || lastError;
         }
       }
 
@@ -1072,7 +1221,7 @@ export async function POST(req: NextRequest) {
                   {
                     role: 'system',
                     content:
-                      'Translate the image description into English for Flux image generation. Keep every concrete detail. Return ONLY the English prompt, max 60 words.',
+                      'Translate the image description into English for image generation. Keep every concrete detail. Return ONLY the English prompt, max 60 words.',
                   },
                   { role: 'user', content: englishPrompt },
                 ],
@@ -1086,6 +1235,7 @@ export async function POST(req: NextRequest) {
         }
 
         const cfImg = await generateCloudflareFluxImage(englishPrompt);
+        providerUsed = 'cf-flux-1-schnell';
         if (cfImg.dataUrl) {
           finalImageUrl = cfImg.dataUrl;
         } else {
@@ -1101,7 +1251,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           reply: errReply,
           conversationId: currentConvId,
-          modelUsed: 'cf-flux-1-schnell',
+          modelUsed: providerUsed,
         });
       }
 
@@ -1118,7 +1268,7 @@ export async function POST(req: NextRequest) {
           conversation_id: currentConvId,
           role: 'assistant',
           content: reply,
-          model: 'cf-flux-1-schnell',
+          model: providerUsed,
         });
         await sb
           .from('conversations')
@@ -1132,7 +1282,7 @@ export async function POST(req: NextRequest) {
         imageUrl: finalImageUrl,
         downloadUrl: finalImageUrl,
         conversationId: currentConvId,
-        modelUsed: 'cf-flux-1-schnell',
+        modelUsed: providerUsed,
       });
       if (!isUnlimitedUser(userEmail)) {
         writeCookieQuota(
