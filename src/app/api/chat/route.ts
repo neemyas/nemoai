@@ -55,7 +55,50 @@ function isUnlimitedUser(email: string | undefined): boolean {
   return UNLIMITED_EMAILS.has(email.trim().toLowerCase());
 }
 
+function getTodaySp(): string {
+  return new Date().toLocaleDateString('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+  });
+}
+
+function readCookieQuota(
+  req: NextRequest,
+  today: string
+): { imagesToday: number; videosToday: number } {
+  try {
+    const raw = req.cookies.get('nemoai_img_quota')?.value;
+    if (!raw) return { imagesToday: 0, videosToday: 0 };
+    const parsed = JSON.parse(Buffer.from(raw, 'base64').toString('utf8'));
+    if (parsed?.date !== today) return { imagesToday: 0, videosToday: 0 };
+    return {
+      imagesToday: Math.max(0, Number(parsed?.imagesToday || 0)),
+      videosToday: Math.max(0, Number(parsed?.videosToday || 0)),
+    };
+  } catch {
+    return { imagesToday: 0, videosToday: 0 };
+  }
+}
+
+function writeCookieQuota(
+  res: NextResponse,
+  today: string,
+  imagesToday: number,
+  videosToday: number
+) {
+  const payload = Buffer.from(
+    JSON.stringify({ date: today, imagesToday, videosToday }),
+    'utf8'
+  ).toString('base64');
+  res.cookies.set('nemoai_img_quota', payload, {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 60 * 60 * 36,
+  });
+}
+
 async function checkAndConsumeQuota(
+  req: NextRequest,
   sb: SupabaseClient | null,
   userId: string | undefined,
   email: string | undefined,
@@ -64,54 +107,72 @@ async function checkAndConsumeQuota(
   allowed: boolean;
   planId: PlanId;
   reason?: string;
+  nextImagesToday: number;
+  nextVideosToday: number;
+  today: string;
 }> {
+  const today = getTodaySp();
+  const cookieUsage = readCookieQuota(req, today);
+
   if (isUnlimitedUser(email)) {
     return {
       allowed: true,
       planId: 'pro',
+      nextImagesToday: cookieUsage.imagesToday,
+      nextVideosToday: cookieUsage.videosToday,
+      today,
     };
   }
 
-  if (!sb || !isUuid(userId)) {
-    return {
-      allowed: false,
-      planId: 'free',
-      reason:
-        kind === 'image'
-          ? 'Entre com sua conta Google para ganhar 3 imagens gratuitas por dia.'
-          : 'Entre com sua conta Google para gerar vídeos.',
-    };
-  }
+  let planId: PlanId = 'free';
+  let dbImagesToday = 0;
+  let dbVideosToday = 0;
+  let existingEmail: string | null = email || null;
+  let existingExpiresAt: string | null = null;
+  let dbReadOk = false;
 
-  const today = new Date().toISOString().slice(0, 10);
-  const { data } = await sb
-    .from('user_plans')
-    .select('*')
-    .eq('user_id', userId)
-    .maybeSingle();
+  if (sb && isUuid(userId)) {
+    try {
+      const { data, error } = await sb
+        .from('user_plans')
+        .select('*')
+        .eq('user_id', userId)
+        .maybeSingle();
 
-  let planId: PlanId = (data?.plan as PlanId) || 'free';
-  if (
-    planId !== 'free' &&
-    data?.expires_at &&
-    new Date(data.expires_at).getTime() < Date.now()
-  ) {
-    planId = 'free';
+      if (!error) {
+        dbReadOk = true;
+        planId = (data?.plan as PlanId) || 'free';
+        if (
+          planId !== 'free' &&
+          data?.expires_at &&
+          new Date(data.expires_at).getTime() < Date.now()
+        ) {
+          planId = 'free';
+        }
+        const isSameDay = data?.usage_date === today;
+        dbImagesToday = isSameDay ? Number(data?.images_today || 0) : 0;
+        dbVideosToday = isSameDay ? Number(data?.videos_today || 0) : 0;
+        existingEmail = email || data?.email || null;
+        existingExpiresAt = planId === 'free' ? null : data?.expires_at || null;
+      }
+    } catch {}
   }
 
   const planCfg = PLANS[planId] || PLANS.free;
   const maxImages = planId === 'free' ? 3 : planCfg.imagesPerDay;
   const maxVideos = planId === 'free' ? 0 : planCfg.videosPerDay;
 
-  const isSameDay = data?.usage_date === today;
-  const imagesToday = isSameDay ? Number(data?.images_today || 0) : 0;
-  const videosToday = isSameDay ? Number(data?.videos_today || 0) : 0;
+  const imagesToday = Math.max(dbImagesToday, cookieUsage.imagesToday);
+  const videosToday = Math.max(dbVideosToday, cookieUsage.videosToday);
 
   if (kind === 'image' && imagesToday >= maxImages) {
     return {
       allowed: false,
       planId,
       reason: `Você atingiu o limite de ${maxImages} imagens gratuitas hoje no plano ${planCfg.name}. Clique em "Upgrade" para liberar mais imagens por dia.`,
+      nextImagesToday: imagesToday,
+      nextVideosToday: videosToday,
+      today,
     };
   }
 
@@ -123,29 +184,41 @@ async function checkAndConsumeQuota(
         maxVideos === 0
           ? 'A geração de vídeos está disponível a partir do plano NemoAI Pro. Clique em "Upgrade" para liberar.'
           : `Você atingiu o limite de ${maxVideos} vídeos/dia do plano ${planCfg.name}.`,
+      nextImagesToday: imagesToday,
+      nextVideosToday: videosToday,
+      today,
     };
   }
 
-  const { error: upsertErr } = await sb.from('user_plans').upsert(
-    {
-      user_id: userId,
-      email: email || data?.email || null,
-      plan: planId,
-      status: 'active',
-      expires_at: planId === 'free' ? null : data?.expires_at || null,
-      images_today: kind === 'image' ? imagesToday + 1 : imagesToday,
-      videos_today: kind === 'video' ? videosToday + 1 : videosToday,
-      usage_date: today,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: 'user_id' }
-  );
+  const nextImagesToday = kind === 'image' ? imagesToday + 1 : imagesToday;
+  const nextVideosToday = kind === 'video' ? videosToday + 1 : videosToday;
 
-  if (upsertErr) {
-    console.error('Erro ao gravar cota em user_plans:', upsertErr);
+  if (sb && isUuid(userId) && dbReadOk) {
+    try {
+      await sb.from('user_plans').upsert(
+        {
+          user_id: userId,
+          email: existingEmail,
+          plan: planId,
+          status: 'active',
+          expires_at: existingExpiresAt,
+          images_today: nextImagesToday,
+          videos_today: nextVideosToday,
+          usage_date: today,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id' }
+      );
+    } catch {}
   }
 
-  return { allowed: true, planId };
+  return {
+    allowed: true,
+    planId,
+    nextImagesToday,
+    nextVideosToday,
+    today,
+  };
 }
 
 function buildTopicTitle(userMsg: string, assistantReply: string): string {
@@ -711,13 +784,28 @@ export async function POST(req: NextRequest) {
       (VIDEO_WORD.test(cleanMessage) && VIDEO_VERB.test(cleanMessage));
 
     if (wantsVideo && !incomingImage) {
-      const quota = await checkAndConsumeQuota(sb, userId, userEmail, 'video');
+      const quota = await checkAndConsumeQuota(
+        req,
+        sb,
+        userId,
+        userEmail,
+        'video'
+      );
       if (!quota.allowed) {
-        return NextResponse.json({
+        const res = NextResponse.json({
           reply: quota.reason,
           requiresUpgrade: true,
           conversationId: currentConvId,
         });
+        if (!isUnlimitedUser(userEmail)) {
+          writeCookieQuota(
+            res,
+            quota.today,
+            quota.nextImagesToday,
+            quota.nextVideosToday
+          );
+        }
+        return res;
       }
 
       const rawPrompt = stripMediaPrefix(cleanMessage);
@@ -767,7 +855,7 @@ export async function POST(req: NextRequest) {
             .eq('id', currentConvId);
         }
 
-        return NextResponse.json({
+        const res = NextResponse.json({
           reply,
           topicTitle,
           videoUrl,
@@ -775,6 +863,15 @@ export async function POST(req: NextRequest) {
           conversationId: currentConvId,
           modelUsed: 'fal-ai-video',
         });
+        if (!isUnlimitedUser(userEmail)) {
+          writeCookieQuota(
+            res,
+            quota.today,
+            quota.nextImagesToday,
+            quota.nextVideosToday
+          );
+        }
+        return res;
       }
 
       const errReply = isExplicitContentError(falVideo.error)
@@ -799,13 +896,28 @@ export async function POST(req: NextRequest) {
       (IMAGE_WORD.test(cleanMessage) && IMAGE_VERB.test(cleanMessage));
 
     if (wantsImage && !incomingImage) {
-      const quota = await checkAndConsumeQuota(sb, userId, userEmail, 'image');
+      const quota = await checkAndConsumeQuota(
+        req,
+        sb,
+        userId,
+        userEmail,
+        'image'
+      );
       if (!quota.allowed) {
-        return NextResponse.json({
+        const res = NextResponse.json({
           reply: quota.reason,
           requiresUpgrade: true,
           conversationId: currentConvId,
         });
+        if (!isUnlimitedUser(userEmail)) {
+          writeCookieQuota(
+            res,
+            quota.today,
+            quota.nextImagesToday,
+            quota.nextVideosToday
+          );
+        }
+        return res;
       }
 
       const rawPrompt = stripMediaPrefix(cleanMessage);
@@ -862,7 +974,7 @@ export async function POST(req: NextRequest) {
           .eq('id', currentConvId);
       }
 
-      return NextResponse.json({
+      const res = NextResponse.json({
         reply,
         topicTitle,
         imageUrl,
@@ -870,6 +982,15 @@ export async function POST(req: NextRequest) {
         conversationId: currentConvId,
         modelUsed: 'cf-flux-1-schnell',
       });
+      if (!isUnlimitedUser(userEmail)) {
+        writeCookieQuota(
+          res,
+          quota.today,
+          quota.nextImagesToday,
+          quota.nextVideosToday
+        );
+      }
+      return res;
     }
 
     /* ---------------- 3. TEXTO / VISÃO / BUSCA AO VIVO ---------------- */
