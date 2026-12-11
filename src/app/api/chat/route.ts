@@ -48,6 +48,13 @@ function isExplicitContentError(message?: string): boolean {
   return /nsfw|explicit|adult|sexual|nudity|inappropriate|safety/i.test(message);
 }
 
+const ADULT_REQUEST_REGEX =
+  /\b(nsfw|nua|nu|pelada|pelado|sem\s+roupa|sem\s+calcinha|sem\s+suti[ãa]|buceta|xoxota|peitos|seios|bunda|raba|pau|p[eê]nis|rola|sexo|transando|fodendo|boquete|porn[oô]|er[óo]tic[oa]|sensual|lingerie|bikini|biqu[ií]ni|gostosa|topless|nude|nudes|naked|pussy|boobs|tits|ass|cock|dick|sex|porn)\b/i;
+
+function isAdultRequest(text: string): boolean {
+  return ADULT_REQUEST_REGEX.test(text);
+}
+
 const UNLIMITED_EMAILS = new Set(['neemyasrocha@gmail.com']);
 
 function isUnlimitedUser(email: string | undefined): boolean {
@@ -575,22 +582,23 @@ async function runSingleHordeModelAttempt(
   modelName: string,
   fullPrompt: string,
   apiKey: string,
+  nsfw: boolean,
   incomingImage?: string | null,
   maxWaitMs = 14_000
 ): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
   const bodyPayload: Record<string, unknown> = {
     prompt: fullPrompt,
-    nsfw: true,
+    nsfw,
     trusted_workers: false,
     slow_workers: true,
-    censor_nsfw: false,
+    censor_nsfw: !nsfw,
     r2: true,
     shared: false,
-    models: [modelName],
+    ...(modelName ? { models: [modelName] } : {}),
     params: {
       sampler_name: 'k_euler_a',
       cfg_scale: 7,
-      steps: 26,
+      steps: nsfw || incomingImage ? 26 : 20,
       width: 512,
       height: 512,
       n: 1,
@@ -607,6 +615,8 @@ async function runSingleHordeModelAttempt(
         }
       : {}),
   };
+
+  const label = modelName || 'auto-worker';
 
   try {
     const submitResp = await fetch(
@@ -626,10 +636,10 @@ async function runSingleHordeModelAttempt(
     const submitData = await submitResp.json().catch(() => ({}));
     if (!submitResp.ok || !submitData?.id) {
       return {
-        modelUsed: `aihorde:${modelName}`,
+        modelUsed: `aihorde:${label}`,
         error:
           submitData?.message ||
-          `Erro ao enviar pedido para ${modelName} (HTTP ${submitResp.status})`,
+          `Erro ao enviar pedido para ${label} (HTTP ${submitResp.status})`,
       };
     }
 
@@ -655,8 +665,8 @@ async function runSingleHordeModelAttempt(
       if (checkData?.faulted) {
         await cancelAiHordeJob(jobId, apiKey);
         return {
-          modelUsed: `aihorde:${modelName}`,
-          error: `O worker falhou no modelo ${modelName}.`,
+          modelUsed: `aihorde:${label}`,
+          error: `O worker falhou no modelo ${label}.`,
         };
       }
 
@@ -676,8 +686,7 @@ async function runSingleHordeModelAttempt(
           ? statusData.generations[0]
           : undefined;
         const imgVal = typeof gen?.img === 'string' ? gen.img : undefined;
-        const workerModel =
-          typeof gen?.model === 'string' ? gen.model : modelName;
+        const workerModel = typeof gen?.model === 'string' ? gen.model : label;
 
         if (imgVal) {
           if (imgVal.startsWith('http')) {
@@ -716,25 +725,29 @@ async function runSingleHordeModelAttempt(
 
     await cancelAiHordeJob(jobId, apiKey);
     return {
-      modelUsed: `aihorde:${modelName}`,
-      error: `Tempo esgotado na fila do modelo ${modelName}.`,
+      modelUsed: `aihorde:${label}`,
+      error: `Tempo esgotado na fila do modelo ${label}.`,
     };
   } catch (err: unknown) {
     return {
-      modelUsed: `aihorde:${modelName}`,
+      modelUsed: `aihorde:${label}`,
       error:
         err instanceof Error
           ? err.message
-          : `Erro ao conectar no modelo ${modelName}.`,
+          : `Erro ao conectar no modelo ${label}.`,
     };
   }
 }
 
 async function generateAiHordeImage(
   englishPrompt: string,
-  incomingImage?: string | null
+  options: {
+    nsfw: boolean;
+    incomingImage?: string | null;
+  }
 ): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
   const apiKey = process.env.AI_HORDE_API_KEY?.trim() || '0000000000';
+  const { nsfw, incomingImage } = options;
 
   const modelA =
     process.env.AI_HORDE_MODEL_A?.trim() ||
@@ -743,7 +756,10 @@ async function generateAiHordeImage(
   const modelB =
     process.env.AI_HORDE_MODEL_B?.trim() || DEFAULT_HORDE_MODELS[1];
 
-  const modelsToTry = Array.from(new Set([modelA, modelB].filter(Boolean)));
+  const modelsToTry =
+    nsfw || incomingImage
+      ? Array.from(new Set([modelA, modelB].filter(Boolean)))
+      : [''];
 
   const negativePrompt =
     'scene, full body, bottle, cartoon, anime, 3d render, painting, text, watermark, blurry, lowres, extra limbs, bad anatomy, deformed';
@@ -751,17 +767,18 @@ async function generateAiHordeImage(
   const fullPrompt = `${englishPrompt}, raw candid photography, detailed skin texture, soft natural lighting, 85mm lens, shallow depth of field, photorealistic, sharp focus ### ${negativePrompt}`;
 
   let lastResult: { dataUrl?: string; modelUsed: string; error?: string } = {
-    modelUsed: `aihorde:${modelsToTry[0]}`,
+    modelUsed: `aihorde:${modelsToTry[0] || 'auto-worker'}`,
     error: 'Não foi possível gerar a imagem na fila gratuita do AI Horde.',
   };
 
   for (let i = 0; i < modelsToTry.length; i++) {
     const modelName = modelsToTry[i];
-    const waitBudget = i === 0 ? 15_000 : 14_000;
+    const waitBudget = modelsToTry.length === 1 ? 22_000 : i === 0 ? 15_000 : 14_000;
     const attemptRes = await runSingleHordeModelAttempt(
       modelName,
       fullPrompt,
       apiKey,
+      nsfw,
       incomingImage,
       waitBudget
     );
@@ -776,7 +793,7 @@ async function generateAiHordeImage(
     modelUsed: lastResult.modelUsed,
     error:
       lastResult.error ||
-      'A fila gratuita dos dois modelos do AI Horde está cheia agora. Tente novamente em instantes.',
+      'A fila gratuita do AI Horde está cheia agora. Tente novamente em instantes.',
   };
 }
 
@@ -1169,7 +1186,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO (AI Horde Dual-Model -> Cloudflare Fallback) ---------------- */
+    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO (Roteamento Rápido SFW vs AI Horde img2img/NSFW) ---------------- */
     const cleanNoTag = cleanMessage
       .replace(/\[Imagem anexada:[^\]]*\]/gi, '')
       .trim();
@@ -1216,6 +1233,7 @@ export async function POST(req: NextRequest) {
       }
 
       const rawPrompt = stripMediaPrefix(cleanNoTag);
+      const nsfwNeeded = isAdultRequest(rawPrompt || cleanNoTag);
       let englishPrompt = '';
 
       if (incomingImage) {
@@ -1253,24 +1271,28 @@ export async function POST(req: NextRequest) {
       let providerUsed = 'aihorde';
       let lastError: string | undefined;
 
-      const hordeRes = await generateAiHordeImage(
-        englishPrompt,
-        incomingImage
-      );
-      providerUsed = hordeRes.modelUsed;
-      if (hordeRes.dataUrl) {
-        finalImageUrl = hordeRes.dataUrl;
-      } else {
-        lastError = hordeRes.error;
-      }
-
-      if (!finalImageUrl && !process.env.AI_HORDE_API_KEY?.trim()) {
+      // 1) Se for imagem comum do zero (sem foto anexada e sem conteúdo adulto), tenta Cloudflare Flux (~3s) primeiro
+      if (!incomingImage && !nsfwNeeded) {
         const cfImg = await generateCloudflareFluxImage(englishPrompt);
         providerUsed = 'cf-flux-1-schnell';
         if (cfImg.dataUrl) {
           finalImageUrl = cfImg.dataUrl;
         } else {
-          lastError = cfImg.error || lastError;
+          lastError = cfImg.error;
+        }
+      }
+
+      // 2) Se tiver foto anexada (img2img), for conteúdo adulto, ou o Cloudflare não gerou, usa AI Horde
+      if (!finalImageUrl) {
+        const hordeRes = await generateAiHordeImage(englishPrompt, {
+          nsfw: nsfwNeeded,
+          incomingImage,
+        });
+        providerUsed = hordeRes.modelUsed;
+        if (hordeRes.dataUrl) {
+          finalImageUrl = hordeRes.dataUrl;
+        } else {
+          lastError = hordeRes.error || lastError;
         }
       }
 
