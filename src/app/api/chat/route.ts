@@ -557,14 +557,14 @@ async function describeAttachedPhotoForEdit(
         {
           role: 'system',
           content:
-            'You are a visual prompt engineer. Look closely at the person(s) and key details in the attached photo (skin tone, age, facial features, hair texture/style, facial hair, expression, clothing, accessories like towels/glasses/hats). Then write a single photorealistic English prompt for Flux image generation that preserves this exact person and fulfills the user request. Return ONLY the English prompt, max 85 words.',
+            'Analyze the attached reference photo of the main person carefully (skin tone, ethnicity, face shape, eyes, eyebrows, nose, lips, curly/textured hair, mustache/goatee, expression, clothing, accessories). Write ONE realistic English photography prompt for Flux that places THIS exact described person on the LEFT side of the frame and fulfills the requested scene/companion on the RIGHT side of the frame, making sure the companion is distinctly different and never duplicated. Return ONLY the English prompt, max 95 words.',
         },
         {
           role: 'user',
           content: [
             {
               type: 'text',
-              text: `User edit/composition request: ${userRequest}`,
+              text: `Requested scene/edit: ${userRequest}`,
             },
             {
               type: 'image_url',
@@ -574,12 +574,67 @@ async function describeAttachedPhotoForEdit(
         },
       ] as never,
       temperature: 0.25,
-      max_tokens: 220,
+      max_tokens: 240,
     });
     const out = res.choices[0]?.message?.content?.trim();
     if (out) return out;
   } catch {}
   return '';
+}
+
+async function editImageViaCustomEndpoint(
+  incomingImage: string,
+  prompt: string
+): Promise<{ dataUrl?: string; error?: string }> {
+  const customEditUrl = process.env.IMAGE_GEN_API_URL?.trim();
+  if (!customEditUrl) {
+    return { error: 'IMAGE_GEN_API_URL não configurada.' };
+  }
+
+  try {
+    const resp = await fetch(customEditUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(30_000),
+      body: JSON.stringify({
+        image: incomingImage,
+        imageDataUrl: incomingImage,
+        prompt,
+      }),
+    });
+
+    if (!resp.ok) {
+      return { error: `Endpoint de edição retornou ${resp.status}.` };
+    }
+
+    const contentType = resp.headers.get('content-type') || '';
+    if (contentType.startsWith('image/')) {
+      const buf = Buffer.from(await resp.arrayBuffer());
+      return {
+        dataUrl: `data:${contentType};base64,${buf.toString('base64')}`,
+      };
+    }
+
+    const data = await resp.json();
+    const urlOrData =
+      data?.imageUrl ||
+      data?.image ||
+      data?.dataUrl ||
+      (data?.base64 ? `data:image/jpeg;base64,${data.base64}` : undefined);
+
+    if (typeof urlOrData === 'string' && urlOrData.length > 20) {
+      return { dataUrl: urlOrData };
+    }
+
+    return { error: 'Endpoint de edição não retornou imagem.' };
+  } catch (err: unknown) {
+    return {
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao chamar endpoint de edição de imagem.',
+    };
+  }
 }
 
 async function generateCloudflareFluxImage(
@@ -934,7 +989,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO (Visão + Flux) ---------------- */
+    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO ---------------- */
     const cleanNoTag = cleanMessage
       .replace(/\[Imagem anexada:[^\]]*\]/gi, '')
       .trim();
@@ -981,45 +1036,67 @@ export async function POST(req: NextRequest) {
       }
 
       const rawPrompt = stripMediaPrefix(cleanNoTag);
-      let englishPrompt = '';
+      let finalImageUrl: string | undefined;
+      let lastError: string | undefined;
 
-      if (incomingImage) {
-        englishPrompt = await describeAttachedPhotoForEdit(
-          visionModel,
+      if (incomingImage && process.env.IMAGE_GEN_API_URL?.trim()) {
+        const customEdit = await editImageViaCustomEndpoint(
           incomingImage,
           rawPrompt || cleanNoTag
         );
-      }
-
-      if (!englishPrompt) {
-        englishPrompt = rawPrompt || cleanNoTag;
-        if (textModel && englishPrompt) {
-          try {
-            const promptRes = await groq.chat.completions.create({
-              model: textModel,
-              messages: [
-                {
-                  role: 'system',
-                  content:
-                    'Translate the image description into English for Flux image generation. Keep every concrete detail. Return ONLY the English prompt, max 60 words.',
-                },
-                { role: 'user', content: englishPrompt },
-              ],
-              temperature: 0.2,
-              max_tokens: 180,
-            });
-            const translated = promptRes.choices[0]?.message?.content?.trim();
-            if (translated) englishPrompt = translated;
-          } catch {}
+        if (customEdit.dataUrl) {
+          finalImageUrl = customEdit.dataUrl;
+        } else {
+          lastError = customEdit.error;
         }
       }
 
-      const cfImg = await generateCloudflareFluxImage(englishPrompt);
+      if (!finalImageUrl) {
+        let englishPrompt = '';
 
-      if (!cfImg.dataUrl) {
-        const errReply = isExplicitContentError(cfImg.error)
+        if (incomingImage) {
+          englishPrompt = await describeAttachedPhotoForEdit(
+            visionModel,
+            incomingImage,
+            rawPrompt || cleanNoTag
+          );
+        }
+
+        if (!englishPrompt) {
+          englishPrompt = rawPrompt || cleanNoTag;
+          if (textModel && englishPrompt) {
+            try {
+              const promptRes = await groq.chat.completions.create({
+                model: textModel,
+                messages: [
+                  {
+                    role: 'system',
+                    content:
+                      'Translate the image description into English for Flux image generation. Keep every concrete detail. Return ONLY the English prompt, max 60 words.',
+                  },
+                  { role: 'user', content: englishPrompt },
+                ],
+                temperature: 0.2,
+                max_tokens: 180,
+              });
+              const translated = promptRes.choices[0]?.message?.content?.trim();
+              if (translated) englishPrompt = translated;
+            } catch {}
+          }
+        }
+
+        const cfImg = await generateCloudflareFluxImage(englishPrompt);
+        if (cfImg.dataUrl) {
+          finalImageUrl = cfImg.dataUrl;
+        } else {
+          lastError = cfImg.error || lastError;
+        }
+      }
+
+      if (!finalImageUrl) {
+        const errReply = isExplicitContentError(lastError)
           ? 'Não consigo gerar conteúdo explícito. Tenta pedir de outro jeito, sem conteúdo explícito.'
-          : `Não consegui gerar a imagem agora: ${cfImg.error}`;
+          : `Não consegui gerar a imagem agora: ${lastError}`;
 
         return NextResponse.json({
           reply: errReply,
@@ -1028,7 +1105,6 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      const imageUrl = cfImg.dataUrl;
       const reply = incomingImage
         ? `Foto editada: ${rawPrompt || cleanNoTag}`
         : `Imagem gerada: ${rawPrompt || cleanNoTag}`;
@@ -1053,8 +1129,8 @@ export async function POST(req: NextRequest) {
       const res = NextResponse.json({
         reply,
         topicTitle,
-        imageUrl,
-        downloadUrl: imageUrl,
+        imageUrl: finalImageUrl,
+        downloadUrl: finalImageUrl,
         conversationId: currentConvId,
         modelUsed: 'cf-flux-1-schnell',
       });
