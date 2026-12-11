@@ -310,6 +310,12 @@ export default function NemoAIPage() {
   } | null>(null);
   const [copiedPix, setCopiedPix] = useState(false);
 
+  const [lightboxImage, setLightboxImage] = useState<{
+    src: string;
+    alt: string;
+    downloadHref?: string;
+  } | null>(null);
+
   const [memoryActive, setMemoryActive] = useState<boolean>(true);
   const [memoryNotes, setMemoryNotes] = useState<string[]>([]);
   const [attachedFile, setAttachedFile] = useState<AttachedFile | null>(null);
@@ -332,6 +338,17 @@ export default function NemoAIPage() {
   const [mode, setMode] = useState<string>('Padrão');
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!lightboxImage) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setLightboxImage(null);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxImage]);
 
   useEffect(() => {
     let isMounted = true;
@@ -1445,6 +1462,50 @@ export default function NemoAIPage() {
         />
       )}
 
+      {lightboxImage && (
+        <div
+          onClick={() => setLightboxImage(null)}
+          className="fixed inset-0 z-50 bg-black/90 flex flex-col items-center justify-center p-3 sm:p-6"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-4xl w-full max-h-full flex flex-col items-center gap-3"
+          >
+            <div className="w-full flex items-center justify-between gap-2">
+              <span className="text-xs text-zinc-300 truncate">
+                {lightboxImage.alt}
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                {lightboxImage.downloadHref && (
+                  <a
+                    href={lightboxImage.downloadHref}
+                    download="nemoai-imagem.jpg"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-100 transition"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Baixar imagem</span>
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLightboxImage(null)}
+                  aria-label="Fechar visualização da imagem"
+                  className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <img
+              src={lightboxImage.src}
+              alt={lightboxImage.alt}
+              className="max-h-[80dvh] max-w-full w-auto rounded-xl object-contain shadow-2xl"
+            />
+          </div>
+        </div>
+      )}
+
       {plansModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3 overflow-y-auto">
           <div className="w-full max-w-4xl rounded-2xl border border-zinc-800 bg-zinc-900 p-4 sm:p-6 space-y-5 my-auto">
@@ -1830,6 +1891,10 @@ export default function NemoAIPage() {
                 msg.role === 'assistant' ? parsed.cleanText : msg.content;
               const isGeneratedAssistantImage =
                 msg.role === 'assistant' && Boolean(resolvedImage);
+              const imgAlt = msg.attachmentName || 'Imagem gerada pelo NemoAI';
+              const imgDownloadHref = resolvedImage
+                ? buildDownloadHref(resolvedImage, msg.downloadUrl)
+                : undefined;
 
               return (
                 <div
@@ -1847,17 +1912,29 @@ export default function NemoAIPage() {
                   >
                     {resolvedImage && (
                       <div className="space-y-2">
-                        <img
-                          src={resolvedImage}
-                          alt={msg.attachmentName || 'Imagem'}
-                          className="max-h-72 w-auto rounded-xl object-contain"
-                        />
-                        {isGeneratedAssistantImage && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLightboxImage({
+                              src: resolvedImage,
+                              alt: imgAlt,
+                              downloadHref: isGeneratedAssistantImage
+                                ? imgDownloadHref
+                                : undefined,
+                            })
+                          }
+                          className="block text-left cursor-zoom-in focus:outline-none"
+                          title="Clique para ampliar a imagem"
+                        >
+                          <img
+                            src={resolvedImage}
+                            alt={imgAlt}
+                            className="max-h-72 w-auto rounded-xl object-contain"
+                          />
+                        </button>
+                        {isGeneratedAssistantImage && imgDownloadHref && (
                           <a
-                            href={buildDownloadHref(
-                              resolvedImage,
-                              msg.downloadUrl
-                            )}
+                            href={imgDownloadHref}
                             download="nemoai-imagem.jpg"
                             className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-100 transition"
                           >
