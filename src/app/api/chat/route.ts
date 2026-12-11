@@ -238,7 +238,7 @@ function buildTopicTitle(userMsg: string, assistantReply: string): string {
     'ele', 'ela', 'isso', 'isto', 'aquilo', 'esse', 'essa', 'este', 'esta',
     'envie', 'mande', 'fale', 'diga', 'quero', 'preciso', 'pode', 'consegue',
     'sobre', 'favor', 'ajuda', 'ajude', 'fazer', 'faz', 'gere', 'gerar', 'crie',
-    'gostaria', 'saber', 'agora'
+    'gostaria', 'saber', 'agora', 'coloque', 'coloca', 'lado'
   ]);
 
   const extractKeywords = (text: string) =>
@@ -515,6 +515,8 @@ const IMAGE_VERB =
   /\b(gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|desenhar|manda|mandar|mande|envia|enviar|envie|quero|preciso|mostra|mostrar|mostre|monta|montar)\b/i;
 const IMAGE_DIRECT_PHRASE =
   /\b(uma\s+foto\s+de|uma\s+imagem\s+de|um\s+desenho\s+de|uma\s+ilustra[çc][aã]o\s+de|uma\s+arte\s+de|um\s+papel\s+de\s+parede|envie\s+uma\s+imagem|mande\s+uma\s+imagem)\b/i;
+const PHOTO_EDIT_PHRASE =
+  /\b(me\s+coloque|me\s+coloca|coloque\s+eu|coloca\s+eu|me\s+ponha|me\s+p[oõ]e|ao\s+lado\s+d[eo]|junto\s+com|junto\s+d[eo]|edita|edite|editar|altera|altere|alterar|troca|troque|trocar|muda|mude|mudar|transforma|transforme|transformar|faz\s+eu|fa[cç]a\s+eu|montagem)\b/i;
 
 const VIDEO_WORD =
   /\b(v[ií]deo|videos|v[ií]deos|clipe|clipes|anima[çc][ãa]o|anima[çc][õo]es|reel|reels|curta)\b/i;
@@ -526,6 +528,7 @@ const VIDEO_DIRECT_PHRASE =
 function stripMediaPrefix(text: string): string {
   return (
     text
+      .replace(/\[Imagem anexada:[^\]]*\]/gi, '')
       .replace(
         /^(?:\/)?\s*(?:me\s+)?(?:gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|desenhar|manda|mandar|mande|envia|enviar|envie|busca|buscar|mostra|mostrar|mostre|monta|montar|anima|animar)\b[^a-zà-ú]*/i,
         ''
@@ -540,6 +543,43 @@ function stripMediaPrefix(text: string): string {
       )
       .trim() || text
   );
+}
+
+async function describeAttachedPhotoForEdit(
+  visionModel: string,
+  incomingImage: string,
+  userRequest: string
+): Promise<string> {
+  try {
+    const res = await groq.chat.completions.create({
+      model: visionModel,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'You are a visual prompt engineer. Look closely at the person(s) and key details in the attached photo (skin tone, age, facial features, hair texture/style, facial hair, expression, clothing, accessories like towels/glasses/hats). Then write a single photorealistic English prompt for Flux image generation that preserves this exact person and fulfills the user request. Return ONLY the English prompt, max 85 words.',
+        },
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: `User edit/composition request: ${userRequest}`,
+            },
+            {
+              type: 'image_url',
+              image_url: { url: incomingImage },
+            },
+          ],
+        },
+      ] as never,
+      temperature: 0.25,
+      max_tokens: 220,
+    });
+    const out = res.choices[0]?.message?.content?.trim();
+    if (out) return out;
+  } catch {}
+  return '';
 }
 
 async function generateCloudflareFluxImage(
@@ -777,6 +817,11 @@ export async function POST(req: NextRequest) {
       availableIds.find((id) => id.includes('qwen')) ||
       availableIds[0];
 
+    const visionModel =
+      availableIds.find((id) => id.includes('llama-4-scout')) ||
+      availableIds.find((id) => id.includes('vision')) ||
+      'meta-llama/llama-4-scout-17b-16e-instruct';
+
     /* ---------------- 1. VÍDEO (fal.ai Wan 2.1) ---------------- */
     const wantsVideo =
       mode === 'Vídeo' ||
@@ -889,14 +934,27 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    /* ---------------- 2. IMAGEM (Cloudflare Workers AI Flux) ---------------- */
-    const wantsImage =
-      generateImage ||
-      mode === 'Imagem' ||
-      IMAGE_DIRECT_PHRASE.test(cleanMessage) ||
-      (IMAGE_WORD.test(cleanMessage) && IMAGE_VERB.test(cleanMessage));
+    /* ---------------- 2. IMAGEM E EDIÇÃO DE FOTO (Visão + Flux) ---------------- */
+    const cleanNoTag = cleanMessage
+      .replace(/\[Imagem anexada:[^\]]*\]/gi, '')
+      .trim();
 
-    if (wantsImage && !incomingImage) {
+    const wantsPhotoEdit =
+      Boolean(incomingImage) &&
+      (mode === 'Imagem' ||
+        generateImage ||
+        PHOTO_EDIT_PHRASE.test(cleanNoTag) ||
+        (IMAGE_WORD.test(cleanNoTag) && IMAGE_VERB.test(cleanNoTag)));
+
+    const wantsImage =
+      wantsPhotoEdit ||
+      (!incomingImage &&
+        (generateImage ||
+          mode === 'Imagem' ||
+          IMAGE_DIRECT_PHRASE.test(cleanNoTag) ||
+          (IMAGE_WORD.test(cleanNoTag) && IMAGE_VERB.test(cleanNoTag))));
+
+    if (wantsImage) {
       const quota = await checkAndConsumeQuota(
         req,
         sb,
@@ -922,27 +980,38 @@ export async function POST(req: NextRequest) {
         return res;
       }
 
-      const rawPrompt = stripMediaPrefix(cleanMessage);
-      let englishPrompt = rawPrompt;
+      const rawPrompt = stripMediaPrefix(cleanNoTag);
+      let englishPrompt = '';
 
-      if (textModel && rawPrompt) {
-        try {
-          const promptRes = await groq.chat.completions.create({
-            model: textModel,
-            messages: [
-              {
-                role: 'system',
-                content:
-                  'Translate the image description into English for Flux image generation. Keep every concrete detail. Return ONLY the English prompt, max 60 words.',
-              },
-              { role: 'user', content: rawPrompt },
-            ],
-            temperature: 0.2,
-            max_tokens: 180,
-          });
-          const translated = promptRes.choices[0]?.message?.content?.trim();
-          if (translated) englishPrompt = translated;
-        } catch {}
+      if (incomingImage) {
+        englishPrompt = await describeAttachedPhotoForEdit(
+          visionModel,
+          incomingImage,
+          rawPrompt || cleanNoTag
+        );
+      }
+
+      if (!englishPrompt) {
+        englishPrompt = rawPrompt || cleanNoTag;
+        if (textModel && englishPrompt) {
+          try {
+            const promptRes = await groq.chat.completions.create({
+              model: textModel,
+              messages: [
+                {
+                  role: 'system',
+                  content:
+                    'Translate the image description into English for Flux image generation. Keep every concrete detail. Return ONLY the English prompt, max 60 words.',
+                },
+                { role: 'user', content: englishPrompt },
+              ],
+              temperature: 0.2,
+              max_tokens: 180,
+            });
+            const translated = promptRes.choices[0]?.message?.content?.trim();
+            if (translated) englishPrompt = translated;
+          } catch {}
+        }
       }
 
       const cfImg = await generateCloudflareFluxImage(englishPrompt);
@@ -960,8 +1029,13 @@ export async function POST(req: NextRequest) {
       }
 
       const imageUrl = cfImg.dataUrl;
-      const reply = `Imagem gerada: ${rawPrompt}`;
-      const topicTitle = buildTopicTitle(`Imagem ${rawPrompt}`, reply);
+      const reply = incomingImage
+        ? `Foto editada: ${rawPrompt || cleanNoTag}`
+        : `Imagem gerada: ${rawPrompt || cleanNoTag}`;
+      const topicTitle = buildTopicTitle(
+        `Imagem ${rawPrompt || cleanNoTag}`,
+        reply
+      );
 
       if (currentConvId && sb) {
         await sb.from('messages').insert({
@@ -1026,11 +1100,6 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const visionModel =
-      availableIds.find((id) => id.includes('llama-4-scout')) ||
-      availableIds.find((id) => id.includes('vision')) ||
-      'meta-llama/llama-4-scout-17b-16e-instruct';
-
     const selectedChatModel = incomingImage
       ? visionModel
       : model && availableIds.includes(model)
@@ -1075,7 +1144,7 @@ export async function POST(req: NextRequest) {
           {
             type: 'text',
             text:
-              cleanMessage || 'Descreve essa imagem sem economizar detalhe.',
+              cleanNoTag || 'Descreve essa imagem sem economizar detalhe.',
           },
           { type: 'image_url', image_url: { url: incomingImage } },
         ],
