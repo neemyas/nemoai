@@ -53,6 +53,12 @@ const ADULT_REGEX =
 const EXPLICIT_EDIT_BLOCK_REGEX =
   /\b(nsfw|nu[ao]?|pelad[ao]|sem\s+roupa|sem\s+calcinha|sem\s+suti[ãa]|topless|nude|nudes|naked|porn[oô]?|sexo|sex|transando|er[óo]tic[oa])\b/i;
 
+/* ---------------- CRIADOR DO NEMOAI ---------------- */
+const CREATOR_NAME = 'Neemias Rocha';
+const CREATOR_PHOTO_PATH = '/criador.png'; // arquivo em public/criador.png
+const CREATOR_QUESTION_REGEX =
+  /\bquem\s+(?:[eé]|foi|era)\s+(?:o\s+|a\s+)?(?:seu|teu|sua|tua)\s+(?:criador|criadora|dono|dona|desenvolvedor|desenvolvedora|programador|programadora|autor|pai)\b|\bquem\s+(?:te|lhe|vc|voc[eê])\s+(?:criou|fez|desenvolveu|programou|inventou|construiu|montou)\b|\bquem\s+(?:criou|fez|desenvolveu|programou|inventou|construiu)\s+(?:voc[eê]|vc|o\s+nemo\s?ai|a\s+nemo\s?ai|esse\s+(?:app|site|sistema|chat|ia)|essa\s+ia)(?![a-zA-ZÀ-ÿ])|\bseu\s+criador\b/i;
+
 const UNLIMITED_EMAILS = new Set(['neemyasrocha@gmail.com']);
 const isUnlimitedUser = (email?: string) =>
   Boolean(email && UNLIMITED_EMAILS.has(email.trim().toLowerCase()));
@@ -1082,6 +1088,30 @@ export async function POST(req: NextRequest) {
       true
     );
 
+    /* ---------------- 0. QUEM É O CRIADOR ---------------- */
+    if (!incomingImage && !hasFile && CREATOR_QUESTION_REGEX.test(cleanNoTag)) {
+      const reply = `Meu criador é ${CREATOR_NAME}, programador e desenvolvedor do NemoAI. Foi ele quem idealizou e programou este projeto.`;
+      const photoUrl = `${req.nextUrl.origin}${CREATOR_PHOTO_PATH}`;
+      if (currentConvId && sb) {
+        try {
+          await sb.from('messages').insert({
+            conversation_id: currentConvId,
+            role: 'assistant',
+            content: reply,
+            model: 'nemoai-criador',
+          });
+        } catch {}
+      }
+      return NextResponse.json({
+        reply,
+        topicTitle: 'Criador do NemoAI',
+        imageUrl: photoUrl,
+        downloadUrl: photoUrl,
+        conversationId: currentConvId,
+        modelUsed: 'nemoai-criador',
+      });
+    }
+
     /* ---------------- 1. EXPORTAR PDF / ARQUIVO PARA DOWNLOAD ---------------- */
     if (!incomingImage && !hasFile && FILE_REQUEST_REGEX.test(cleanNoTag)) {
       const searchQuery = cleanNoTag
@@ -1595,7 +1625,7 @@ ${live.text}
     const apiMessages: ChatMessageItem[] = [
       {
         role: 'system',
-        content: `Você é o NemoAI. Escreve em português do Brasil, direto e sem enrolação.${visionRules}${fileRules}\n\n# AGORA\n${live.text}`,
+        content: `Você é o NemoAI. Seu criador é ${CREATOR_NAME}, programador e desenvolvedor. Escreve em português do Brasil, direto e sem enrolação.${visionRules}${fileRules}\n\n# AGORA\n${live.text}`,
       },
       ...history,
     ];
