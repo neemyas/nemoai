@@ -84,11 +84,188 @@ const STORAGE_GOOGLE_USER_KEY = 'nemoai_google_user_v2';
 const STORAGE_MEMORY_KEY = 'nemoai_memory_indefinite_v2';
 
 function getConvStorageKey(userId: string) {
-  return `nemoai_convs_${userId}_v2`; }  function getDeletedConvKey(userId: string) { return `nemoai_deleted_convs_${userId}_v2`;
+  return `nemoai_convs_${userId}_v2`;
+}
+
+function getDeletedConvKey(userId: string) {
+  return `nemoai_deleted_convs_${userId}_v2`;
 }
 
 function getMemoryNotesKey(userId: string) {
-  return `nemoai_memory_notes_${userId}_v2`; }  function isUuid(value: string \vert{} null \vert{} undefined): boolean { if (!value) return false; return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test( value ); }  function inferQuickTopicTitle(text: string): string { const cleaned = text .replace(/\[(?:Imagem\vert{}Arquivo)[^\]]*\]/gi, ' ') .replace(/https?:\/\/\S+/gi, ' ') .replace(/[^\p{L}\p{N}\s]/gu, ' ') .trim();  const stopWords = new Set([ 'boa', 'noite', 'bom', 'dia', 'tarde', 'ola', 'olá', 'oi', 'ei', 'eai', 'tudo', 'bem', 'beleza', 'salve', 'me', 'de', 'da', 'do', 'das', 'dos', 'pra', 'para', 'por', 'com', 'sem', 'que', 'qual', 'quais', 'quem', 'onde', 'como', 'quando', 'um', 'uma', 'uns', 'umas', 'o', 'a', 'os', 'as', 'em', 'no', 'na', 'nos', 'nas', 'ao', 'aos', 'eu', 'voce', 'você', 'envie', 'mande', 'fale', 'diga', 'quero', 'preciso', 'pode', 'consegue', 'sobre', ]);  const words = cleaned .split(/\s+/) .map((w) => w.trim()) .filter((w) => w.length > 2 && !stopWords.has(w.toLowerCase()));  if (words.length === 0) return 'Bate-papo geral'; return words .slice(0, 3) .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()) .join(' '); }  function extractMarkdownImage(content: string): { cleanText: string; imageUrl?: string; } { const match = content.match(/!\[[^\]]*\]\(([^)]+)\)/); if (!match) { return { cleanText: content }; } const imageUrl = match[1]?.trim(); const cleanText = content.replace(match[0], '').trim(); return { cleanText, imageUrl: imageUrl \vert{}\vert{} undefined }; }  function buildDownloadHref(imageSrc: string, downloadUrl?: string): string { if (downloadUrl) return downloadUrl; if (imageSrc.startsWith('data:')) return imageSrc; return `${imageSrc}${imageSrc.includes('?') ? '&' : '?'}dl=1`; }  function compressImageFile( file: File, maxSide = 1024, quality = 0.8 ): Promise<string> { return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onerror = () => reject(new Error('Falha ao ler imagem.')); reader.onload = () => { const rawDataUrl = typeof reader.result === 'string' ? reader.result : ''; if (!rawDataUrl) { reject(new Error('Imagem inválida.')); return; } const img = new Image(); img.onerror = () => { if (/^data:image\/(jpeg\vert{}jpg\vert{}png\vert{}webp\vert{}gif)[;,]/i.test(rawDataUrl)) { resolve(rawDataUrl); } else { reject( new Error( 'Formato de imagem não suportado (HEIC?). Use JPG, PNG ou WebP.' ) ); } }; img.onload = () => { const w = img.width \vert{}\vert{} maxSide; const h = img.height \vert{}\vert{} maxSide; const scale = Math.min(1, maxSide / Math.max(w, h)); const targetW = Math.max(1, Math.round(w * scale)); const targetH = Math.max(1, Math.round(h * scale));  const canvas = document.createElement('canvas'); canvas.width = targetW; canvas.height = targetH; const ctx = canvas.getContext('2d'); if (!ctx) { resolve(rawDataUrl); return; } ctx.drawImage(img, 0, 0, targetW, targetH); resolve(canvas.toDataURL('image/jpeg', quality)); }; img.src = rawDataUrl; }; reader.readAsDataURL(file); }); }  function isSafeUrl(url: string): boolean { try { const parsed = new URL(url); return parsed.protocol === 'https:' \vert{}\vert{} parsed.protocol === 'http:'; } catch { return false; } }  function renderLinkNode( href: string, label: string, key: string \vert{} number ): React.ReactNode { const cleanHref = href.trim(); if (!isSafeUrl(cleanHref)) { return <React.Fragment key={key}>{label}</React.Fragment>; } return ( <a key={key} href={cleanHref} target="_blank" rel="noopener noreferrer" className="underline decoration-emerald-400/70 underline-offset-2 text-emerald-300 hover:text-emerald-200 break-all transition" > {label} </a> ); }  function renderInlineFormatting(text: string): React.ReactNode[] { const tokenRegex = /(\[[^\]]+\]\((?:https?:\/\/)[^\s)]+\)\vert{}https?:\/\/[^\s<>()]+\vert{}\*\*[^*]+\*\*)/g; const parts = text.split(tokenRegex);  return parts.map((part, idx) => { if (!part) return null;  const mdLinkMatch = part.match( /^\[([^\]]+)\]\(((?:https?:\/\/)[^\s)]+)\)$/ ); if (mdLinkMatch) { return renderLinkNode(mdLinkMatch[2], mdLinkMatch[1], idx); }  if (/^https?:\/\//i.test(part)) { const trailingPunct = part.match(/[.,;!?]+$/)?.[0] \vert{}\vert{} ''; const cleanUrl = trailingPunct ? part.slice(0, -trailingPunct.length) : part; return ( <React.Fragment key={idx}> {renderLinkNode(cleanUrl, cleanUrl, `${idx}-a`)}
+  return `nemoai_memory_notes_${userId}_v2`;
+}
+
+function isUuid(value: string | null | undefined): boolean {
+  if (!value) return false;
+  const parts = value.trim().split('-');
+  if (parts.length !== 5) return false;
+  const lengths = [8, 4, 4, 4, 12];
+  for (let i = 0; i < 5; i++) {
+    if (parts[i].length !== lengths[i]) return false;
+    for (let j = 0; j < parts[i].length; j++) {
+      const code = parts[i].charCodeAt(j);
+      const isHex =
+        (code >= 48 && code <= 57) ||
+        (code >= 65 && code <= 70) ||
+        (code >= 97 && code <= 102);
+      if (!isHex) return false;
+    }
+  }
+  return true;
+}
+
+function inferQuickTopicTitle(text: string): string {
+  const cleaned = text
+    .replace(/\[(?:Imagem|Arquivo)[^\]]*\]/gi, ' ')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .trim();
+
+  const stopWords = new Set([
+    'boa', 'noite', 'bom', 'dia', 'tarde', 'ola', 'olá', 'oi', 'ei', 'eai',
+    'tudo', 'bem', 'beleza', 'salve', 'me', 'de', 'da', 'do', 'das', 'dos',
+    'pra', 'para', 'por', 'com', 'sem', 'que', 'qual', 'quais', 'quem', 'onde',
+    'como', 'quando', 'um', 'uma', 'uns', 'umas', 'o', 'a', 'os', 'as', 'em',
+    'no', 'na', 'nos', 'nas', 'ao', 'aos', 'eu', 'voce', 'você', 'envie',
+    'mande', 'fale', 'diga', 'quero', 'preciso', 'pode', 'consegue', 'sobre',
+  ]);
+
+  const words = cleaned
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length > 2 && !stopWords.has(w.toLowerCase()));
+
+  if (words.length === 0) return 'Bate-papo geral';
+  return words
+    .slice(0, 3)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(' ');
+}
+
+function extractMarkdownImage(content: string): {
+  cleanText: string;
+  imageUrl?: string;
+} {
+  const match = content.match(/!\[[^\]]*\]\(([^)]+)\)/);
+  if (!match) {
+    return { cleanText: content };
+  }
+  const imageUrl = match[1]?.trim();
+  const cleanText = content.replace(match[0], '').trim();
+  return { cleanText, imageUrl: imageUrl || undefined };
+}
+
+function buildDownloadHref(imageSrc: string, downloadUrl?: string): string {
+  if (downloadUrl) return downloadUrl;
+  if (imageSrc.startsWith('data:')) return imageSrc;
+  return `${imageSrc}${imageSrc.includes('?') ? '&' : '?'}dl=1`;
+}
+
+function compressImageFile(
+  file: File,
+  maxSide = 1024,
+  quality = 0.8
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Falha ao ler imagem.'));
+    reader.onload = () => {
+      const rawDataUrl =
+        typeof reader.result === 'string' ? reader.result : '';
+      if (!rawDataUrl) {
+        reject(new Error('Imagem inválida.'));
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => {
+        if (/^data:image\/(jpeg|jpg|png|webp|gif)[;,]/i.test(rawDataUrl)) {
+          resolve(rawDataUrl);
+        } else {
+          reject(
+            new Error(
+              'Formato de imagem não suportado (HEIC?). Use JPG, PNG ou WebP.'
+            )
+          );
+        }
+      };
+      img.onload = () => {
+        const w = img.width || maxSide;
+        const h = img.height || maxSide;
+        const scale = Math.min(1, maxSide / Math.max(w, h));
+        const targetW = Math.max(1, Math.round(w * scale));
+        const targetH = Math.max(1, Math.round(h * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawDataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function isSafeUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function renderLinkNode(
+  href: string,
+  label: string,
+  key: string | number
+): React.ReactNode {
+  const cleanHref = href.trim();
+  if (!isSafeUrl(cleanHref)) {
+    return <React.Fragment key={key}>{label}</React.Fragment>;
+  }
+  return (
+    <a
+      key={key}
+      href={cleanHref}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="underline decoration-emerald-400/70 underline-offset-2 text-emerald-300 hover:text-emerald-200 break-all transition"
+    >
+      {label}
+    </a>
+  );
+}
+
+function renderInlineFormatting(text: string): React.ReactNode[] {
+  const tokenRegex =
+    /(\[[^\]]+\]\((?:https?:\/\/)[^\s)]+\)|https?:\/\/[^\s<>()]+|\*\*[^*]+\*\*)/g;
+  const parts = text.split(tokenRegex);
+
+  return parts.map((part, idx) => {
+    if (!part) return null;
+
+    const mdLinkMatch = part.match(
+      /^\[([^\]]+)\]\(((?:https?:\/\/)[^\s)]+)\)$/
+    );
+    if (mdLinkMatch) {
+      return renderLinkNode(mdLinkMatch[2], mdLinkMatch[1], idx);
+    }
+
+    if (/^https?:\/\//i.test(part)) {
+      const trailingPunct = part.match(/[.,;!?]+$/)?.[0] || '';
+      const cleanUrl = trailingPunct
+        ? part.slice(0, -trailingPunct.length)
+        : part;
+      return (
+        <React.Fragment key={idx}>
+          {renderLinkNode(cleanUrl, cleanUrl, `${idx}-a`)}
           {trailingPunct}
         </React.Fragment>
       );
@@ -163,31 +340,55 @@ type TextSegment = { type: 'text' | 'code'; content: string; lang?: string };
 
 function splitCodeSegments(text: string): TextSegment[] {
   const segs: TextSegment[] = [];
-  const re = /```([^\n`]*)\n([\s\S]*?)(?:```|$)/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text))) {
-    if (m.index > last) {
-      segs.push({ type: 'text', content: text.slice(last, m.index) });
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  let inCode = false;
+  let lang = '';
+  let buf: string[] = [];
+  let textBuf: string[] = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!inCode && trimmed.startsWith('```')) {
+      if (textBuf.length > 0) {
+        segs.push({ type: 'text', content: textBuf.join('\n') });
+        textBuf = [];
+      }
+      lang = trimmed.slice(3).trim();
+      buf = [];
+      inCode = true;
+    } else if (inCode && trimmed === '```') {
+      segs.push({ type: 'code', lang, content: buf.join('\n') });
+      lang = '';
+      buf = [];
+      inCode = false;
+    } else if (inCode) {
+      buf.push(line);
+    } else {
+      textBuf.push(line);
     }
-    segs.push({
-      type: 'code',
-      lang: m[1].trim(),
-      content: m[2].replace(/\n$/, ''),
-    });
-    last = re.lastIndex;
-    if (re.lastIndex === m.index) re.lastIndex++;
   }
-  if (last < text.length) segs.push({ type: 'text', content: text.slice(last) });
+
+  if (inCode) {
+    segs.push({ type: 'code', lang, content: buf.join('\n') });
+  } else if (textBuf.length > 0) {
+    segs.push({ type: 'text', content: textBuf.join('\n') });
+  }
+
   return segs;
 }
 
 function guessCodeFileName(lang: string, code: string): string {
   const first = code.split('\n')[0] || '';
-  const fromComment = first.match(
-    /^(?:\/\/|#|--|\/\*|<!--)\s*([\w./\\@[\]-]+\.[A-Za-z0-9]+)/
-  );
-  if (fromComment) return fromComment[1].split(/[\\/]/).pop() || 'codigo.txt';
+  const cleanedFirst = first
+    .replace(/^\/\//, '')
+    .replace(/^#/, '')
+    .replace(/^--/, '')
+    .trim();
+  const token = cleanedFirst.split(/\s+/)[0] || '';
+  if (token.includes('.') && !token.startsWith('http')) {
+    const base = token.split('/').pop()?.split('\\').pop();
+    if (base) return base;
+  }
   const ext: Record<string, string> = {
     ts: 'ts', typescript: 'ts', tsx: 'tsx', js: 'js', javascript: 'js',
     jsx: 'jsx', json: 'json', python: 'py', py: 'py', sql: 'sql', css: 'css',
@@ -231,26 +432,18 @@ const CODE_CONSTANTS = new Set([
   'true', 'false', 'null', 'undefined', 'NaN', 'Infinity', 'None', 'True', 'False', 'nil',
 ]);
 
-function commentPattern(lang: string): string {
-  const l = lang.toLowerCase();
-  if (
-    [
-      'python', 'py', 'bash', 'sh', 'shell', 'zsh', 'yaml', 'yml', 'toml',
-      'ruby', 'rb', 'env', 'dockerfile', 'makefile',
-    ].includes(l)
-  ) {
-    return '#[^\\n]*';
-  }
-  if (['sql', 'psql', 'postgres', 'pgsql'].includes(l)) {
-    return '--[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/';
-  }
-  if (['html', 'xml', 'svg', 'vue'].includes(l)) {
-    return '<!--[\\s\\S]*?-->';
-  }
-  if (l === 'css' || l === 'scss') {
-    return '\\/\\*[\\s\\S]*?\\*\\/';
-  }
-  return '\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/';
+function isWordChar(ch: string): boolean {
+  return (
+    (ch >= 'a' && ch <= 'z') ||
+    (ch >= 'A' && ch <= 'Z') ||
+    (ch >= '0' && ch <= '9') ||
+    ch === '_' ||
+    ch === '$'
+  );
+}
+
+function isDigitChar(ch: string): boolean {
+  return ch >= '0' && ch <= '9';
 }
 
 function tokenizeCode(
@@ -258,51 +451,127 @@ function tokenizeCode(
   lang: string
 ): Array<{ text: string; kind: CodeTokenKind }> {
   const l = lang.toLowerCase();
-  const isSql = ['sql', 'psql', 'postgres', 'pgsql'].includes(l);
-  const isJson = l === 'json' || l === 'jsonc';
-  const re = new RegExp(
-    `(${commentPattern(lang)})|` +
-      `("(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'|\`(?:\\\\.|[^\`\\\\])*\`)|` +
-      `(\\b\\d[\\d_]*(?:\\.\\d+)?(?:e[+-]?\\d+)?\\b)|` +
-      `([A-Za-z_$][\\w$]*)|` +
-      `([\\s\\S])`,
-    'g'
-  );
+  const isSql = l === 'sql' || l === 'psql' || l === 'postgres' || l === 'pgsql';
+  const isHashComment = [
+    'python', 'py', 'bash', 'sh', 'shell', 'zsh', 'yaml', 'yml', 'toml',
+    'ruby', 'rb', 'env', 'dockerfile', 'makefile',
+  ].includes(l);
 
   const out: Array<{ text: string; kind: CodeTokenKind }> = [];
   const push = (text: string, kind: CodeTokenKind) => {
+    if (!text) return;
     const prev = out[out.length - 1];
     if (prev && prev.kind === kind) prev.text += text;
     else out.push({ text, kind });
   };
 
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(code))) {
-    if (m[1]) push(m[1], 'comment');
-    else if (m[2]) {
-      const isKey =
-        isJson && /^\s*:/.test(code.slice(re.lastIndex, re.lastIndex + 8));
-      push(m[2], isKey ? 'func' : 'string');
-    } else if (m[3]) push(m[3], 'number');
-    else if (m[4]) {
-      const word = m[4];
-      const next = code.slice(re.lastIndex, re.lastIndex + 40);
-      if (CODE_CONSTANTS.has(word)) push(word, 'number');
-      else if (
+  let i = 0;
+  const n = code.length;
+
+  while (i < n) {
+    if (isHashComment && code[i] === '#') {
+      const end = code.indexOf('\n', i);
+      const nextIdx = end === -1 ? n : end;
+      push(code.slice(i, nextIdx), 'comment');
+      i = nextIdx;
+      continue;
+    }
+
+    if (!isHashComment && code[i] === '/' && code[i + 1] === '/') {
+      const end = code.indexOf('\n', i);
+      const nextIdx = end === -1 ? n : end;
+      push(code.slice(i, nextIdx), 'comment');
+      i = nextIdx;
+      continue;
+    }
+
+    if (code[i] === '/' && code[i + 1] === '*') {
+      const end = code.indexOf('*/', i + 2);
+      const nextIdx = end === -1 ? n : end + 2;
+      push(code.slice(i, nextIdx), 'comment');
+      i = nextIdx;
+      continue;
+    }
+
+    if (isSql && code[i] === '-' && code[i + 1] === '-') {
+      const end = code.indexOf('\n', i);
+      const nextIdx = end === -1 ? n : end;
+      push(code.slice(i, nextIdx), 'comment');
+      i = nextIdx;
+      continue;
+    }
+
+    const quote = code[i];
+    if (quote === '"' || quote === "'" || quote === '`') {
+      let j = i + 1;
+      while (j < n) {
+        if (code[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (quote !== '`' && code[j] === '\n') {
+          j++;
+          break;
+        }
+        if (code[j] === quote) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      push(code.slice(i, j), 'string');
+      i = j;
+      continue;
+    }
+
+    if (
+      isDigitChar(code[i]) &&
+      (i === 0 || !isWordChar(code[i - 1]))
+    ) {
+      let j = i + 1;
+      while (j < n && (isDigitChar(code[j]) || code[j] === '.' || code[j] === '_')) {
+        j++;
+      }
+      push(code.slice(i, j), 'number');
+      i = j;
+      continue;
+    }
+
+    if (isWordChar(code[i]) && !isDigitChar(code[i])) {
+      let j = i + 1;
+      while (j < n && isWordChar(code[j])) j++;
+      const word = code.slice(i, j);
+
+      let k = j;
+      while (k < n && (code[k] === ' ' || code[k] === '\t')) k++;
+      const isCall = code[k] === '(';
+      const isPascal =
+        word.length > 1 &&
+        word[0] >= 'A' &&
+        word[0] <= 'Z' &&
+        word !== word.toUpperCase();
+
+      if (CODE_CONSTANTS.has(word)) {
+        push(word, 'number');
+      } else if (
         isSql
           ? SQL_KEYWORDS.has(word.toLowerCase())
           : CODE_KEYWORDS.has(word)
       ) {
         push(word, 'keyword');
-      } else if (
-        /^\s*\(/.test(next) ||
-        (/^[A-Z][A-Za-z0-9]*$/.test(word) && !/^[A-Z0-9_]+$/.test(word))
-      ) {
+      } else if (isCall || isPascal) {
         push(word, 'func');
-      } else push(word, 'plain');
-    } else push(m[5], 'plain');
-    if (m[0].length === 0) re.lastIndex++;
+      } else {
+        push(word, 'plain');
+      }
+      i = j;
+      continue;
+    }
+
+    push(code[i], 'plain');
+    i++;
   }
+
   return out;
 }
 
