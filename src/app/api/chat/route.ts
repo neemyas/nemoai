@@ -236,14 +236,21 @@ function parseDataUrl(
   }
 }
 
-function isDirectImageUrl(url: string): boolean {
+function isCandidateImageUrl(url: string): boolean {
   try {
     const u = new URL(url);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-    if (/pinterest\.|instagram\.|tiktok\.|facebook\.|x\.com|twitter\./i.test(u.hostname)) {
+    if (
+      /pinterest\.|instagram\.|tiktok\.|facebook\.|x\.com|twitter\.|youtube\.|youtu\.be/i.test(
+        u.hostname
+      )
+    ) {
       return false;
     }
-    return /\.(png|jpe?g|webp|gif)(\?.*)?$/i.test(u.pathname);
+    if (/\.(html?|php|aspx?)(\?.*)?$/i.test(u.pathname)) {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -422,7 +429,27 @@ function buildValidPdfBuffer(title: string, bodyText: string): Buffer {
 
 /* ---------------- BUSCA REAL (ELENCO / FOTOS ORIGINAIS) ---------------- */
 const REAL_MEDIA_OR_FACT_REGEX =
-  /\b(elenco|escala[çc][ãa]o|time\s+real|time\s+atual|time\s+oficial|jogadores\s+reais|foto\s+real|foto\s+original|fotos\s+reais|fotos\s+originais|imagem\s+real|imagem\s+original|oficial\s+d[eo]|plantel)\b/i;
+  /\b(elenco|escala[çc][ãa]o|time\s+real|time\s+atual|time\s+oficial|jogadores\s+reais|foto\s+real|foto\s+original|fotos\s+reais|fotos\s+originais|imagem\s+real|imagem\s+original|oficial\s+d[eo]|plantel|entrada\s+em\s+campo|foto\s+de\s+t[íi]tulo)\b/i;
+
+async function resolveFirstWorkingImageUrl(
+  candidates: string[]
+): Promise<string | undefined> {
+  for (const url of candidates.slice(0, 6)) {
+    if (!isCandidateImageUrl(url)) continue;
+    try {
+      const resp = await fetch(url, {
+        signal: AbortSignal.timeout(6_000),
+      });
+      if (!resp.ok) continue;
+      const contentType = resp.headers.get('content-type') || '';
+      if (!contentType.startsWith('image/')) continue;
+      const buf = Buffer.from(await resp.arrayBuffer());
+      if (buf.length < 1024 || buf.length > 4_000_000) continue;
+      return `data:${contentType};base64,${buf.toString('base64')}`;
+    } catch {}
+  }
+  return undefined;
+}
 
 async function searchRealWeb(
   query: string,
@@ -478,7 +505,7 @@ async function searchRealWeb(
                 ? (img as { url: string }).url
                 : ''
           )
-          .filter((u: string) => isDirectImageUrl(u))
+          .filter((u: string) => isCandidateImageUrl(u))
       : [];
 
     const answer =
@@ -930,7 +957,6 @@ export async function POST(req: NextRequest) {
         fileDataUrl = `data:application/pdf;base64,${pdfBuf.toString('base64')}`;
       }
 
-      // Texto limpo sem URL base64 gigante para não poluir o chat
       const reply = `Arquivo pronto: ${fileName}`;
 
       if (currentConvId && sb) {
@@ -990,7 +1016,7 @@ export async function POST(req: NextRequest) {
       }
 
       let realImageUrl: string | undefined = wantsPhotoToo
-        ? live.images[0]
+        ? await resolveFirstWorkingImageUrl(live.images)
         : undefined;
 
       if (wantsPhotoToo && !realImageUrl) {
