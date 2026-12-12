@@ -69,8 +69,6 @@ function isUuid(v: string | null | undefined): boolean {
 const ADULT_REGEX =
   /\b(nsfw|nua|nu|pelada|pelado|sem\s+roupa|sem\s+calcinha|sem\s+suti[ãa]|buceta|xoxota|peitos|seios|bunda|raba|pau|p[eê]nis|rola|sexo|transando|fodendo|boquete|porn[oô]|er[óo]tic[oa]|sensual|lingerie|bikini|biqu[ií]ni|gostosa|topless|nude|nudes|naked|pussy|boobs|tits|ass|cock|dick|sex|porn)\b/i;
 
-// Pedidos explícitos/sexuais NUNCA são aplicados a uma foto enviada pelo usuário
-// (seria um deepfake sexual de uma pessoa real). Roupa de praia etc. continua liberado.
 const EXPLICIT_EDIT_BLOCK_REGEX =
   /\b(nsfw|nu[ao]?|pelad[ao]|sem\s+roupa|sem\s+calcinha|sem\s+suti[ãa]|topless|nude|nudes|naked|porn[oô]?|sexo|sex|transando|er[óo]tic[oa])\b/i;
 
@@ -100,6 +98,15 @@ const isUnlimitedUser = (email?: string) =>
 function getTodaySp(): string {
   return new Date().toLocaleDateString('en-CA', {
     timeZone: 'America/Sao_Paulo',
+  });
+}
+
+function getTodayFullPtBr(): string {
+  return new Date().toLocaleDateString('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
   });
 }
 
@@ -479,6 +486,9 @@ function buildValidPdfBuffer(title: string, bodyText: string): Buffer {
 const FACTUAL_SPORTS_REGEX =
   /\b(elenco|escala[çc][ãa]o|time\s+real|time\s+atual|time\s+oficial|jogadores\s+reais|plantel|entrada\s+em\s+campo|foto\s+de\s+t[íi]tulo)\b/i;
 
+const LIVE_SCORE_OR_NEWS_REGEX =
+  /\b(placar\w*|resultado\w*|jogo\w*|partida\w*|hoje|ontem|amanh[ãa]|ao\s+vivo|campeonato\w*|brasileir[ãa]o|libertadores|copa\s+do\s+brasil|champions|rodada\w*|quem\s+ganhou|quanto\s+ficou|quando\s+ficou|gol\w*|tabela|classifica[çc][ãa]o|not[íi]cia\w*|previs[ãa]o\s+do\s+tempo|clima|cota[çc][ãa]o|d[óo]lar)\b/i;
+
 interface ImageIntentPlan {
   action: 'real_photo' | 'ai_generate';
   correctedSubject: string;
@@ -575,12 +585,14 @@ async function resolveFirstWorkingImageUrl(
 
 async function searchRealWeb(
   query: string,
-  includeImages = false
+  includeImages = false,
+  options?: { topic?: 'general' | 'news'; days?: number }
 ): Promise<{
   text: string;
   usedSearch: boolean;
   sources: { title: string; url: string }[];
   images: string[];
+  missingKey?: boolean;
 }> {
   const nowStr = new Date().toLocaleString('pt-BR', {
     timeZone: 'America/Sao_Paulo',
@@ -590,7 +602,13 @@ async function searchRealWeb(
   const header = `Data e hora atual (Brasília): ${nowStr}.`;
   const tavilyKey = process.env.TAVILY_API_KEY?.trim();
   if (!tavilyKey) {
-    return { text: header, usedSearch: false, sources: [], images: [] };
+    return {
+      text: header,
+      usedSearch: false,
+      sources: [],
+      images: [],
+      missingKey: true,
+    };
   }
 
   try {
@@ -606,6 +624,8 @@ async function searchRealWeb(
         query,
         max_results: 6,
         search_depth: 'advanced',
+        topic: options?.topic || 'general',
+        ...(options?.days ? { days: options.days } : {}),
         include_answer: true,
         include_images: includeImages,
         exclude_domains: [
@@ -625,8 +645,12 @@ async function searchRealWeb(
     }
 
     const data = await resp.json();
-    const results: Array<{ title?: string; content?: string; url?: string }> =
-      Array.isArray(data?.results) ? data.results : [];
+    const results: Array<{
+      title?: string;
+      content?: string;
+      url?: string;
+      published_date?: string;
+    }> = Array.isArray(data?.results) ? data.results : [];
     const images: string[] = Array.isArray(data?.images)
       ? data.images
           .map((img: unknown) =>
@@ -647,10 +671,9 @@ async function searchRealWeb(
       .slice(0, 6)
       .map(
         (r, i) =>
-          `[${i + 1}] ${r.title || 'Fonte'}: ${String(r.content || '').slice(
-            0,
-            450
-          )} | URL: ${r.url || ''}`
+          `[${i + 1}] ${r.title || 'Fonte'}${
+            r.published_date ? ` (${r.published_date})` : ''
+          }: ${String(r.content || '').slice(0, 500)} | URL: ${r.url || ''}`
       )
       .join('\n');
 
@@ -702,7 +725,6 @@ async function generateOpenAiImage(
       formData.append('prompt', prompt);
       formData.append('size', 'auto');
       if (/^gpt-image-1(?!-mini)/.test(modelName)) {
-        // mantém rosto/identidade da foto original com mais fidelidade
         formData.append('input_fidelity', 'high');
       }
       formData.append(
@@ -794,12 +816,19 @@ async function generateOpenAiImage(
 async function generateGeminiImage(
   prompt: string,
   parsedImage: { base64: string; mimeType: string }
-): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
+): Promise<{
+  dataUrl?: string;
+  modelUsed: string;
+  error?: string;
+  quotaError?: boolean;
+}> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   const modelName =
     process.env.GEMINI_IMAGE_MODEL?.trim() || 'gemini-2.5-flash-image';
   const modelUsed = `gemini:${modelName}`;
-  if (!apiKey) return { modelUsed, error: 'GEMINI_API_KEY ausente.' };
+  if (!apiKey) {
+    return { modelUsed, error: 'GEMINI_API_KEY ausente.', quotaError: true };
+  }
 
   try {
     const resp = await fetch(
@@ -833,10 +862,11 @@ async function generateGeminiImage(
     );
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
-      return {
-        modelUsed,
-        error: data?.error?.message || `Erro Gemini (${resp.status})`,
-      };
+      const msg = data?.error?.message || `Erro Gemini (${resp.status})`;
+      const isQuota =
+        resp.status === 429 ||
+        /quota|limit:\s*0|rate-limits|billing/i.test(msg);
+      return { modelUsed, error: msg, quotaError: isQuota };
     }
     const parts: Array<{
       inlineData?: { mimeType?: string; data?: string };
@@ -915,7 +945,7 @@ async function generateAiHordeImage(
           'Client-Agent': 'NemoAI:1.0:nemoai-two.vercel.app',
           'Content-Type': 'application/json',
         },
-        signal: AbortSignal.timeout(9_000),
+        signal: AbortSignal.timeout(10_000),
         body: JSON.stringify({
           prompt: `${prompt}, photorealistic, sharp focus, natural lighting ### blurry, deformed, cartoon, anime, watermark`,
           nsfw: options.nsfw,
@@ -925,7 +955,7 @@ async function generateAiHordeImage(
           params: {
             sampler_name: 'k_euler_a',
             cfg_scale: 7,
-            steps: 22,
+            steps: 20,
             width: 512,
             height: 512,
             n: 1,
@@ -944,12 +974,13 @@ async function generateAiHordeImage(
     if (!submitResp.ok || !sub?.id) {
       return {
         modelUsed: `aihorde:${modelName}`,
-        error: sub?.message || 'Erro AI Horde.',
+        error: sub?.message || 'Fila do AI Horde indisponível.',
       };
     }
     const started = Date.now();
-    while (Date.now() - started < 18_000) {
-      await new Promise((r) => setTimeout(r, 2000));
+    const maxWaitMs = options.incomingBase64 ? 35_000 : 22_000;
+    while (Date.now() - started < maxWaitMs) {
+      await new Promise((r) => setTimeout(r, 2500));
       const chk = await fetch(
         `https://aihorde.net/api/v2/generate/check/${sub.id}`,
         { headers: { 'Client-Agent': 'NemoAI:1.0:nemoai-two.vercel.app' } }
@@ -1396,10 +1427,10 @@ ${live.text}
       !hasFile &&
       !codeMode &&
       (wantsPhotoEdit ||
-      (!incomingImage &&
-        (generateImage ||
-          mode === 'Imagem' ||
-          (IMAGE_WORD.test(cleanNoTag) && IMAGE_VERB.test(cleanNoTag)))));
+        (!incomingImage &&
+          (generateImage ||
+            mode === 'Imagem' ||
+            (IMAGE_WORD.test(cleanNoTag) && IMAGE_VERB.test(cleanNoTag)))));
 
     if (wantsImage) {
       const parsedImage = incomingImage ? parseDataUrl(incomingImage) : null;
@@ -1510,8 +1541,6 @@ ${live.text}
       let lastError: string | undefined;
 
       if (parsedImage) {
-        /* Edição de foto anexada: OpenAI primeiro (mantém o rosto); AI Horde
-           (SD 1.5 img2img) só como reserva, pois não preserva a identidade. */
         const startedAt = Date.now();
         const errors: string[] = [];
 
@@ -1519,23 +1548,21 @@ ${live.text}
         providerUsed = gem.modelUsed;
         if (gem.dataUrl) {
           finalImageUrl = gem.dataUrl;
-        } else if (gem.error && !/ausente/.test(gem.error)) {
+        } else if (gem.error && !gem.quotaError) {
           errors.push(gem.error);
-          console.warn('[chat] edição Gemini falhou:', gem.error);
         }
 
-        if (!finalImageUrl && Date.now() - startedAt < 30_000) {
+        if (!finalImageUrl && Date.now() - startedAt < 25_000) {
           const oaEdit = await generateOpenAiImage(promptEn, parsedImage);
           providerUsed = oaEdit.modelUsed;
           if (oaEdit.dataUrl) {
             finalImageUrl = oaEdit.dataUrl;
-          } else if (oaEdit.error && !/ausente/.test(oaEdit.error)) {
+          } else if (oaEdit.error && !oaEdit.billingOrQuotaError) {
             errors.push(oaEdit.error);
-            console.warn('[chat] edição OpenAI falhou:', oaEdit.error);
           }
         }
 
-        if (!finalImageUrl && Date.now() - startedAt < 20_000) {
+        if (!finalImageUrl && Date.now() - startedAt < 25_000) {
           const hordeEdit = await generateAiHordeImage(promptEn, {
             nsfw: false,
             incomingBase64: parsedImage.base64,
@@ -1543,9 +1570,6 @@ ${live.text}
           providerUsed = hordeEdit.modelUsed;
           if (hordeEdit.dataUrl) {
             finalImageUrl = hordeEdit.dataUrl;
-            console.warn(
-              '[chat] usando AI Horde na edição: o rosto pode não ficar idêntico. Configure GEMINI_API_KEY.'
-            );
           } else if (hordeEdit.error) {
             errors.push(hordeEdit.error);
           }
@@ -1554,10 +1578,9 @@ ${live.text}
         if (!finalImageUrl) {
           lastError = errors.length
             ? errors.join(' | ')
-            : 'nenhum provedor de edição configurado (defina GEMINI_API_KEY).';
+            : 'os servidores de edição estão indisponíveis ou sem cota no momento.';
         }
       } else if (!parsedImage && !nsfwNeeded) {
-        /* Geração de imagem: prioriza Cloudflare FLUX + fallback AI Horde */
         const cf = await generateCloudflareFluxImage(promptEn);
         providerUsed = 'cf-flux-1-schnell';
         if (cf.dataUrl) {
@@ -1615,7 +1638,7 @@ ${live.text}
       return res;
     }
 
-    /* ---------------- 5. CHAT NORMAL / VISÃO ---------------- */
+    /* ---------------- 5. CHAT NORMAL / VISÃO / PLACARES AO VIVO ---------------- */
     const rawMessages: unknown[] = Array.isArray(body?.messages)
       ? body.messages
       : [];
@@ -1633,7 +1656,17 @@ ${live.text}
       .filter((m) => Boolean(m.content))
       .slice(-10);
 
-    // Busca na web só faz sentido para perguntas soltas, não para foto/arquivo.
+    const isLiveSportsOrNews =
+      !incomingImage &&
+      !hasFile &&
+      !codeMode &&
+      LIVE_SCORE_OR_NEWS_REGEX.test(cleanNoTag);
+
+    const todayFull = getTodayFullPtBr();
+    const searchQuery = isLiveSportsOrNews
+      ? `${cleanNoTag} placar resultado ao vivo ${todayFull}`
+      : cleanNoTag;
+
     const live =
       incomingImage || hasFile || codeMode
         ? {
@@ -1648,7 +1681,12 @@ ${live.text}
             usedSearch: false,
             sources: [] as { title: string; url: string }[],
           }
-        : await searchRealWeb(cleanNoTag, false);
+        : await searchRealWeb(
+            searchQuery,
+            false,
+            isLiveSportsOrNews ? { topic: 'news', days: 3 } : undefined
+          );
+
     const selectedChatModel = incomingImage ? visionModel : textModel;
 
     const visionRules = incomingImage
@@ -1657,15 +1695,23 @@ ${live.text}
     const fileRules = hasFile
       ? `\n\n# ARQUIVO ANEXADO\nO usuário anexou "${fileName}". O conteúdo está na mensagem dele, depois de "--- CONTEÚDO DO ARQUIVO ---". Se for um projeto (zip), explique o que ele faz, a stack, a estrutura, pontos fortes, bugs/riscos concretos (cite arquivo e trecho) e melhorias priorizadas. Baseie-se só no que foi enviado; se algo foi cortado ou omitido, diga isso em vez de inventar.`
       : '';
+    const liveRules =
+      !incomingImage && !hasFile && !codeMode
+        ? `\n\n# BUSCA EM TEMPO REAL (OBRIGATÓRIO)
+- Você TEM acesso à internet em tempo real através dos resultados abaixo. NUNCA diga "não tenho acesso a informações em tempo real" ou "não consigo ver placares ao vivo".
+- Quando o usuário perguntar placar, resultado de jogo, escalação, horário de partida ou notícia recente:
+  1. Informe diretamente o placar, gols, status (encerrado, em andamento ou horário marcado) e competição com base nos resultados abaixo.
+  2. Se nos resultados não constar partida hoje para esse time, diga claramente qual foi o último jogo encontrado (com placar e data) ou quando será o próximo jogo.
+  3. Inclua os links das fontes encontradas ao final.`
+        : '';
 
     const devRules = codeMode ? `\n\n${DEV_SYSTEM_PROMPT}` : '';
 
     const apiMessages: ChatMessageItem[] = [
       {
         role: 'system',
-        content: `Você é o NemoAI. Seu criador é ${CREATOR_NAME}, programador e desenvolvedor. Escreve em português do Brasil, direto e sem enrolação.${visionRules}${fileRules}${devRules}\n\n# AGORA\n${live.text}`,
+        content: `Você é o NemoAI. Seu criador é ${CREATOR_NAME}, programador e desenvolvedor. Escreve em português do Brasil, direto e sem enrolação.${visionRules}${fileRules}${liveRules}${devRules}\n\n# AGORA\n${live.text}`,
       },
-      // com arquivo anexado, o histórico fica de fora para caber no limite de tokens
       ...(hasFile ? [] : fitHistory(history)),
     ];
 
@@ -1695,7 +1741,7 @@ ${live.text}
       groq.chat.completions.create({
         model: selectedChatModel,
         messages: apiMessages as never,
-        temperature: codeMode ? 0.2 : hasFile ? 0.3 : 0.7,
+        temperature: codeMode ? 0.2 : isLiveSportsOrNews ? 0.2 : hasFile ? 0.3 : 0.7,
         max_tokens: maxTokens ?? (codeMode ? 6000 : hasFile ? 2500 : 2048),
       });
 
@@ -1705,8 +1751,6 @@ ${live.text}
     } catch (e: unknown) {
       const status = (e as { status?: number })?.status;
       if (status === 413 || status === 429) {
-        // Pedido grande demais para o limite de tokens: tenta de novo só com
-        // a mensagem atual (sem histórico) e, se houver arquivo, com metade dele.
         const sysMsg = apiMessages[0];
         let last = apiMessages[apiMessages.length - 1];
         if (hasFile && fileText.length > 3000) {
@@ -1732,9 +1776,18 @@ ${live.text}
       stripThink(completion.choices[0]?.message?.content || '') ||
       'Não saiu resposta agora.';
 
+    if (
+      isLiveSportsOrNews &&
+      live.sources.length > 0 &&
+      !/https?:\/\//i.test(reply)
+    ) {
+      reply += `\n\nFontes:\n${live.sources
+        .slice(0, 3)
+        .map((s) => `- [${s.title}](${s.url})`)
+        .join('\n')}`;
+    }
+
     if (codeMode) {
-      // Se o modelo parou no limite de tokens, pede para continuar de onde parou
-      // (até 2 vezes) e costura o resultado, para o arquivo sair completo.
       let finish = completion.choices[0]?.finish_reason;
       let rounds = 0;
       while (finish === 'length' && rounds < 2) {
@@ -1767,7 +1820,6 @@ ${live.text}
         reply +=
           '\n\n(A resposta ficou muito grande e foi cortada. Peça: "continue" ou peça o próximo arquivo separadamente.)';
       }
-      // fecha bloco de código que ficou aberto
       if ((reply.match(/```/g) || []).length % 2 === 1) reply += '\n```';
     }
 
