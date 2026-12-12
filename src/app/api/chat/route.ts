@@ -1,3 +1,4 @@
+// src/app/api/chat/route.ts
 import { NextRequest, NextResponse } from 'next/server';
 import Groq from 'groq-sdk';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
@@ -37,7 +38,6 @@ function db(): SupabaseClient | null {
   return _sb;
 }
 
-/** Mantém só as mensagens mais recentes que cabem no orçamento de tokens do modelo. */
 function fitHistory<T extends { role: string; content: string }>(
   history: T[],
   maxTotalChars = 6000,
@@ -77,7 +77,7 @@ const CREATOR_NAME = 'Neemias Rocha';
 const CREATOR_QUESTION_REGEX =
   /\bquem\s+(?:[eé]|foi|era)\s+(?:o\s+|a\s+)?(?:seu|teu|sua|tua)\s+(?:criador|criadora|dono|dona|desenvolvedor|desenvolvedora|programador|programadora|autor|pai)\b|\bquem\s+(?:te|lhe|vc|voc[eê])\s+(?:criou|fez|desenvolveu|programou|inventou|construiu|montou)\b|\bquem\s+(?:criou|fez|desenvolveu|programou|inventou|construiu)\s+(?:voc[eê]|vc|o\s+nemo\s?ai|a\s+nemo\s?ai|esse\s+(?:app|site|sistema|chat|ia)|essa\s+ia)(?![a-zA-ZÀ-ÿ])|\bseu\s+criador\b/i;
 
-/* ---------------- MODO DESENVOLVEDOR (código completo) ---------------- */
+/* ---------------- MODO DESENVOLVEDOR ---------------- */
 const CODE_REQUEST_REGEX =
   /\b(c[óo]digo\s+completo|arquivo\s+completo|me\s+(?:envie|mande|manda|passa|passe|d[êe])\s+(?:o\s+|um\s+)?(?:c[óo]digo|arquivo)|escreva\s+(?:o\s+|um\s+|uma\s+)?(?:c[óo]digo|script|componente|fun[çc][ãa]o|rota)|refator\w*|implement\w+)\b/i;
 
@@ -356,7 +356,7 @@ async function resolveGroqModel(
   );
 }
 
-/* ---------------- GERADOR NATIVO DE PDF COM COORDENADAS EXPLÍCITAS ---------------- */
+/* ---------------- GERADOR NATIVO DE PDF ---------------- */
 function toWinAnsiHex(text: string): string {
   const map: Record<number, number> = {
     0x20ac: 0x80, 0x201a: 0x82, 0x0192: 0x83, 0x201e: 0x84, 0x2026: 0x85,
@@ -482,12 +482,12 @@ function buildValidPdfBuffer(title: string, bodyText: string): Buffer {
   return Buffer.from(pdf, 'ascii');
 }
 
-/* ---------------- CLASSIFICAÇÃO DE INTENÇÃO DE FOTO REAL vs IA ---------------- */
+/* ---------------- DETECÇÃO DE ESPORTES / NOTÍCIAS AO VIVO ---------------- */
 const FACTUAL_SPORTS_REGEX =
   /\b(elenco|escala[çc][ãa]o|time\s+real|time\s+atual|time\s+oficial|jogadores\s+reais|plantel|entrada\s+em\s+campo|foto\s+de\s+t[íi]tulo)\b/i;
 
 const LIVE_SCORE_OR_NEWS_REGEX =
-  /\b(placar\w*|resultado\w*|jogo\w*|partida\w*|hoje|ontem|amanh[ãa]|ao\s+vivo|campeonato\w*|brasileir[ãa]o|libertadores|copa\s+do\s+brasil|champions|rodada\w*|quem\s+ganhou|quanto\s+ficou|quando\s+ficou|gol\w*|tabela|classifica[çc][ãa]o|not[íi]cia\w*|previs[ãa]o\s+do\s+tempo|clima|cota[çc][ãa]o|d[óo]lar)\b/i;
+  /\b(placar\w*|resultado\w*|jogo\w*|partida\w*|hoje|ontem|amanh[ãa]|ao\s+vivo|campeonato\w*|brasileir[ãa]o|libertadores|copa\s+do\s+brasil|champions|paulist[ãa]o|carioca|rodada\w*|quem\s+ganhou|quanto\s+ficou|quando\s+ficou|gol\w*|tabela|classifica[çc][ãa]o|not[íi]cia\w*|previs[ãa]o\s+do\s+tempo|clima|cota[çc][ãa]o|d[óo]lar)\b/i;
 
 interface ImageIntentPlan {
   action: 'real_photo' | 'ai_generate';
@@ -592,7 +592,7 @@ async function searchRealWeb(
   usedSearch: boolean;
   sources: { title: string; url: string }[];
   images: string[];
-  missingKey?: boolean;
+  searchError?: string;
 }> {
   const nowStr = new Date().toLocaleString('pt-BR', {
     timeZone: 'America/Sao_Paulo',
@@ -607,7 +607,7 @@ async function searchRealWeb(
       usedSearch: false,
       sources: [],
       images: [],
-      missingKey: true,
+      searchError: 'TAVILY_API_KEY não configurada na Vercel.',
     };
   }
 
@@ -641,7 +641,14 @@ async function searchRealWeb(
     });
 
     if (!resp.ok) {
-      return { text: header, usedSearch: false, sources: [], images: [] };
+      const errBody = await resp.text().catch(() => '');
+      return {
+        text: header,
+        usedSearch: false,
+        sources: [],
+        images: [],
+        searchError: `Tavily HTTP ${resp.status}: ${errBody.slice(0, 120)}`,
+      };
     }
 
     const data = await resp.json();
@@ -688,8 +695,14 @@ async function searchRealWeb(
       sources,
       images,
     };
-  } catch {
-    return { text: header, usedSearch: false, sources: [], images: [] };
+  } catch (e: unknown) {
+    return {
+      text: header,
+      usedSearch: false,
+      sources: [],
+      images: [],
+      searchError: e instanceof Error ? e.message : 'Erro de rede no Tavily.',
+    };
   }
 }
 
@@ -1111,7 +1124,6 @@ export async function POST(req: NextRequest) {
         ? rawFile.name.slice(0, 120)
         : 'arquivo';
     const hasFile = fileText.length > 0;
-    const codeMode = mode === 'Código' || CODE_REQUEST_REGEX.test(rawMessage);
 
     const cleanMessage = rawMessage
       .trim()
@@ -1124,6 +1136,18 @@ export async function POST(req: NextRequest) {
     if (!cleanMessage && !incomingImage) {
       return NextResponse.json({ error: 'Mensagem vazia.' }, { status: 400 });
     }
+
+    const isLiveSportsOrNews =
+      !incomingImage &&
+      !hasFile &&
+      (LIVE_SCORE_OR_NEWS_REGEX.test(cleanNoTag) ||
+        FACTUAL_SPORTS_REGEX.test(cleanNoTag));
+
+    // Se a pergunta é sobre placar/jogo/notícia ao vivo, NÃO ativa modo código
+    // mesmo que o botão ">_ Código" esteja aceso no frontend.
+    const codeMode =
+      !isLiveSportsOrNews &&
+      (mode === 'Código' || CODE_REQUEST_REGEX.test(rawMessage));
 
     sb = db();
     currentConvId = isUuid(conversationId) ? conversationId! : null;
@@ -1332,7 +1356,7 @@ ${live.text}
       let replyText = 'Não encontrei dados atualizados agora.';
       try {
         const ansRes = await groq.chat.completions.create({
-          model: textModel,
+          model: 'llama-3.3-70b-versatile',
           messages: [
             {
               role: 'system',
@@ -1415,7 +1439,7 @@ ${live.text}
       });
     }
 
-    /* ---------------- 4. IMAGENS (FOTO REAL DE FAMOSO vs CRIAÇÃO/EDIÇÃO IA) ---------------- */
+    /* ---------------- 4. IMAGENS ---------------- */
     const wantsPhotoEdit =
       Boolean(incomingImage) &&
       (mode === 'Imagem' ||
@@ -1453,7 +1477,6 @@ ${live.text}
 
       const nsfwNeeded = !parsedImage && ADULT_REGEX.test(cleanNoTag);
 
-      /* 4A. Pedido sem anexo: foto real existente na web quando aplicável */
       if (!parsedImage && !nsfwNeeded) {
         const plan = await classifyImageRequest(cleanNoTag, textModel);
 
@@ -1495,7 +1518,6 @@ ${live.text}
         }
       }
 
-      /* 4B. Edição de foto anexada ou geração de cena por IA */
       const quota = await checkAndConsumeQuota(
         req,
         sb,
@@ -1656,12 +1678,6 @@ ${live.text}
       .filter((m) => Boolean(m.content))
       .slice(-10);
 
-    const isLiveSportsOrNews =
-      !incomingImage &&
-      !hasFile &&
-      !codeMode &&
-      LIVE_SCORE_OR_NEWS_REGEX.test(cleanNoTag);
-
     const todayFull = getTodayFullPtBr();
     const searchQuery = isLiveSportsOrNews
       ? `${cleanNoTag} placar resultado ao vivo ${todayFull}`
@@ -1687,7 +1703,24 @@ ${live.text}
             isLiveSportsOrNews ? { topic: 'news', days: 3 } : undefined
           );
 
-    const selectedChatModel = incomingImage ? visionModel : textModel;
+    // Se a busca ao vivo falhou por erro técnico do Tavily, avisa claramente em vez de fingir falta de acesso
+    if (isLiveSportsOrNews && live.searchError) {
+      return NextResponse.json({
+        reply: `Não consegui consultar os placares ao vivo agora porque a busca na web retornou erro (${live.searchError}). Verifique a variável TAVILY_API_KEY na Vercel.`,
+        topicTitle: buildTopicTitle(cleanNoTag, ''),
+        conversationId: currentConvId,
+        modelUsed: 'tavily-error',
+        usedSearch: false,
+        sources: [],
+      });
+    }
+
+    // Para busca ao vivo, força Llama 3.3 70B pois o Qwen3 ignora o contexto da web
+    const selectedChatModel = incomingImage
+      ? visionModel
+      : isLiveSportsOrNews && availableIds.includes('llama-3.3-70b-versatile')
+        ? 'llama-3.3-70b-versatile'
+        : textModel;
 
     const visionRules = incomingImage
       ? `\n\n# FOTO ANEXADA\nO usuário enviou uma foto. Analise-a de verdade: descreva o que vê (pessoas, roupas, expressão, cenário, objetos, texto) e responda ao pedido. Você não identifica pessoas reais pelo rosto, mas se o usuário disser quem é (ex.: "sou eu"), trate isso como verdade e não diga que "não reconhece". Se o usuário quiser alterar a foto (fundo, roupa, objetos, cenário), diga que pode editar e peça o que mudar.`
@@ -1698,11 +1731,11 @@ ${live.text}
     const liveRules =
       !incomingImage && !hasFile && !codeMode
         ? `\n\n# BUSCA EM TEMPO REAL (OBRIGATÓRIO)
-- Você TEM acesso à internet em tempo real através dos resultados abaixo. NUNCA diga "não tenho acesso a informações em tempo real" ou "não consigo ver placares ao vivo".
-- Quando o usuário perguntar placar, resultado de jogo, escalação, horário de partida ou notícia recente:
-  1. Informe diretamente o placar, gols, status (encerrado, em andamento ou horário marcado) e competição com base nos resultados abaixo.
-  2. Se nos resultados não constar partida hoje para esse time, diga claramente qual foi o último jogo encontrado (com placar e data) ou quando será o próximo jogo.
-  3. Inclua os links das fontes encontradas ao final.`
+- Você TEM acesso à internet em tempo real pelos resultados da web abaixo. É PROIBIDO responder "não tenho acesso a informações em tempo real" ou "não consigo ver placares".
+- Use os resultados abaixo para responder diretamente:
+  1. Informe o placar, autores dos gols, status (encerrado, em andamento ou horário marcado) e competição.
+  2. Se nos resultados não constar partida hoje, diga qual foi o último jogo encontrado (com placar e data) ou a data/horário do próximo jogo.
+  3. Liste os links das fontes encontradas ao final.`
         : '';
 
     const devRules = codeMode ? `\n\n${DEV_SYSTEM_PROMPT}` : '';
