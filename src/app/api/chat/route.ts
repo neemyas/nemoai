@@ -152,7 +152,7 @@ async function checkAndConsumeQuota(
     return {
       allowed: false,
       planId,
-      reason: `Suas ${maxImages} imagens diárias do plano ${planCfg.name} esgotaram hoje.`,
+      reason: `As tuas ${maxImages} imagens diárias do plano ${planCfg.name} esgotaram hoje.`,
       nextImagesToday: imagesToday,
       nextVideosToday: videosToday,
       today,
@@ -165,7 +165,7 @@ async function checkAndConsumeQuota(
       reason:
         maxVideos === 0
           ? 'A geração de vídeos está disponível a partir do plano NemoAI Pro.'
-          : `Seus ${maxVideos} vídeos diários do plano ${planCfg.name} esgotaram hoje.`,
+          : `Os teus ${maxVideos} vídeos diários do plano ${planCfg.name} esgotaram hoje.`,
       nextImagesToday: imagesToday,
       nextVideosToday: videosToday,
       today,
@@ -233,6 +233,19 @@ function parseDataUrl(
     return { base64: buf.toString('base64'), mimeType, buf };
   } catch {
     return null;
+  }
+}
+
+function isDirectImageUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    if (/pinterest\.|instagram\.|tiktok\.|facebook\.|x\.com|twitter\./i.test(u.hostname)) {
+      return false;
+    }
+    return /\.(png|jpe?g|webp|gif)(\?.*)?$/i.test(u.pathname);
+  } catch {
+    return false;
   }
 }
 
@@ -465,7 +478,7 @@ async function searchRealWeb(
                 ? (img as { url: string }).url
                 : ''
           )
-          .filter((u: string) => u.startsWith('http'))
+          .filter((u: string) => isDirectImageUrl(u))
       : [];
 
     const answer =
@@ -850,7 +863,7 @@ export async function POST(req: NextRequest) {
           messages: [
             {
               role: 'system',
-              content: `Você gera o conteúdo estruturado e direto de documentos solicitados pelo usuário em português do Brasil. Use os dados abaixo quando relevante:\n${live.text}\nEscreva em texto puro organizado com títulos e linhas curtas, sem tags <think> e sem excesso de markdown.`,
+              content: `Gera o conteúdo estruturado e direto de documentos solicitados pelo utilizador em português do Brasil. Usa os dados abaixo quando relevante:\n${live.text}\nEscreve em texto puro organizado com títulos e linhas curtas, sem tags <think> e sem excesso de markdown.`,
             },
             { role: 'user', content: cleanNoTag },
           ],
@@ -917,14 +930,15 @@ export async function POST(req: NextRequest) {
         fileDataUrl = `data:application/pdf;base64,${pdfBuf.toString('base64')}`;
       }
 
-      const reply = `Arquivo pronto (${fileName}). Clique para baixar:\n\n[Baixar ${fileName}](${fileDataUrl})`;
+      // Texto limpo sem URL base64 gigante para não poluir o chat
+      const reply = `Arquivo pronto: ${fileName}`;
 
       if (currentConvId && sb) {
         try {
           await sb.from('messages').insert({
             conversation_id: currentConvId,
             role: 'assistant',
-            content: `Arquivo gerado: ${fileName}`,
+            content: reply,
             model: textModel,
           });
           await sb
@@ -962,7 +976,7 @@ export async function POST(req: NextRequest) {
           messages: [
             {
               role: 'system',
-              content: `Você é o NemoAI. Responda de forma direta em português do Brasil usando os dados encontrados na busca abaixo. Cite os links reais das fontes:\n\n${live.text}`,
+              content: `És o NemoAI. Responde de forma direta em português do Brasil usando os dados encontrados na pesquisa abaixo. Cita os links reais das fontes:\n\n${live.text}`,
             },
             { role: 'user', content: cleanNoTag },
           ],
@@ -1186,7 +1200,7 @@ export async function POST(req: NextRequest) {
       if (!finalImageUrl) {
         return NextResponse.json({
           reply: `Não consegui processar a imagem agora: ${
-            lastError || 'verifique o saldo/chave da API de imagem.'
+            lastError || 'verifica o saldo ou a chave da API de imagem.'
           }`,
           conversationId: currentConvId,
           modelUsed: providerUsed,
@@ -1240,7 +1254,7 @@ export async function POST(req: NextRequest) {
     const apiMessages: ChatMessageItem[] = [
       {
         role: 'system',
-        content: `Você é o NemoAI. Escreve em português do Brasil, direto e sem enrolação.\n\n# AGORA\n${live.text}`,
+        content: `És o NemoAI. Escreve em português do Brasil, direto e sem enrolação.\n\n# AGORA\n${live.text}`,
       },
       ...history,
     ];
@@ -1251,7 +1265,7 @@ export async function POST(req: NextRequest) {
         content: [
           {
             type: 'text',
-            text: cleanNoTag || 'Descreva essa foto em detalhes.',
+            text: cleanNoTag || 'Descreve essa foto em detalhes.',
           },
           { type: 'image_url', image_url: { url: incomingImage } },
         ],
