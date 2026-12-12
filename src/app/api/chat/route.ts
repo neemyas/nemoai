@@ -19,6 +19,8 @@ interface RawClientMessage {
   content?: unknown;
 }
 
+export const maxDuration = 60;
+
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY || '' });
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -45,6 +47,11 @@ function isUuid(v: string | null | undefined): boolean {
 
 const ADULT_REGEX =
   /\b(nsfw|nua|nu|pelada|pelado|sem\s+roupa|sem\s+calcinha|sem\s+suti[ãa]|buceta|xoxota|peitos|seios|bunda|raba|pau|p[eê]nis|rola|sexo|transando|fodendo|boquete|porn[oô]|er[óo]tic[oa]|sensual|lingerie|bikini|biqu[ií]ni|gostosa|topless|nude|nudes|naked|pussy|boobs|tits|ass|cock|dick|sex|porn)\b/i;
+
+// Pedidos explícitos/sexuais NUNCA são aplicados a uma foto enviada pelo usuário
+// (seria um deepfake sexual de uma pessoa real). Roupa de praia etc. continua liberado.
+const EXPLICIT_EDIT_BLOCK_REGEX =
+  /\b(nsfw|nu[ao]?|pelad[ao]|sem\s+roupa|sem\s+calcinha|sem\s+suti[ãa]|topless|nude|nudes|naked|porn[oô]?|sexo|sex|transando|er[óo]tic[oa])\b/i;
 
 const UNLIMITED_EMAILS = new Set(['neemyasrocha@gmail.com']);
 const isUnlimitedUser = (email?: string) =>
@@ -225,7 +232,8 @@ function parseDataUrl(
 ): { base64: string; mimeType: string; buf: Buffer } | null {
   try {
     const match = /^data:([^;]+);base64,(.+)$/i.exec(dataUrl.trim());
-    const mimeType = match?.[1]?.trim() || 'image/png';
+    const mimeType = (match?.[1]?.trim() || 'image/png').toLowerCase();
+    if (!/^image\/(jpeg|jpg|png|webp|gif)$/.test(mimeType)) return null;
     const rawBase64 = match?.[2] || dataUrl.slice(dataUrl.indexOf(',') + 1);
     if (!rawBase64 || rawBase64.length < 20) return null;
     const buf = Buffer.from(rawBase64, 'base64');
@@ -652,7 +660,11 @@ async function generateOpenAiImage(
       const formData = new FormData();
       formData.append('model', modelName);
       formData.append('prompt', prompt);
-      formData.append('size', '1024x1024');
+      formData.append('size', 'auto');
+      if (/^gpt-image-1(?!-mini)/.test(modelName)) {
+        // mantém rosto/identidade da foto original com mais fidelidade
+        formData.append('input_fidelity', 'high');
+      }
       formData.append(
         'image',
         new Blob([new Uint8Array(parsedImage.buf)], {
@@ -664,7 +676,7 @@ async function generateOpenAiImage(
       const resp = await fetch('https://api.openai.com/v1/images/edits', {
         method: 'POST',
         headers: { Authorization: `Bearer ${apiKey}` },
-        signal: AbortSignal.timeout(28_000),
+        signal: AbortSignal.timeout(48_000),
         body: formData,
       });
       const data = await resp.json().catch(() => ({}));
@@ -913,7 +925,7 @@ const IMAGE_WORD =
 const IMAGE_VERB =
   /\b(gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|manda|mandar|mande|envia|enviar|envie|quero|preciso|mostra|mostrar|mostre|monta)\b/i;
 const PHOTO_EDIT_PHRASE =
-  /\b(me\s+coloque|me\s+coloca|coloque\s+eu|coloca\s+eu|ao\s+lado\s+d[eo]|junto\s+com|junto\s+d[eo]|edita|edite|editar|altera|altere|troca|troque|muda|mude|transforma|transforme|faz\s+eu|fa[cç]a\s+eu|montagem|igual\s+como\s+pe[çc]o)\b/i;
+  /\b(tira|tire|remove|remova|apaga|apague|adiciona|adicione|acrescenta|acrescente|p[oõ]e|ponha|bota|bote|fundo|cen[aá]rio|roupa|cabelo|[óo]culos|barba|deixa\s+(?:mais|menos|eu|a\s+foto)|me\s+coloque|me\s+coloca|coloque\s+eu|coloca\s+eu|ao\s+lado\s+d[eo]|junto\s+com|junto\s+d[eo]|edita|edite|editar|altera|altere|troca|troque|muda|mude|transforma|transforme|faz\s+eu|fa[cç]a\s+eu|montagem|igual\s+como\s+pe[çc]o)\b/i;
 const FILE_REQUEST_REGEX =
   /\b(pdf|arquivo|documento\s+para\s+baixar|baixar\s+em|em\s+pdf|gera\s+um\s+pdf|cria\s+um\s+pdf|envia\s+em\s+pdf|manda\s+em\s+pdf|planilha|csv|txt|json|markdown|\.pdf|\.csv|\.txt|\.json|\.md)\b/i;
 
@@ -941,6 +953,20 @@ export async function POST(req: NextRequest) {
           : typeof body?.imageDataUrl === 'string'
             ? body.imageDataUrl
             : null;
+
+    const rawFile = (body?.file ?? null) as {
+      name?: unknown;
+      textContent?: unknown;
+    } | null;
+    const fileText =
+      rawFile && typeof rawFile.textContent === 'string'
+        ? rawFile.textContent.slice(0, 30_000)
+        : '';
+    const fileName =
+      rawFile && typeof rawFile.name === 'string'
+        ? rawFile.name.slice(0, 120)
+        : 'arquivo';
+    const hasFile = fileText.length > 0;
 
     const cleanMessage = rawMessage
       .trim()
@@ -984,7 +1010,7 @@ export async function POST(req: NextRequest) {
     );
 
     /* ---------------- 1. EXPORTAR PDF / ARQUIVO PARA DOWNLOAD ---------------- */
-    if (!incomingImage && FILE_REQUEST_REGEX.test(cleanNoTag)) {
+    if (!incomingImage && !hasFile && FILE_REQUEST_REGEX.test(cleanNoTag)) {
       const searchQuery = cleanNoTag
         .replace(
           /\b(me\s+envie|envie|mande|gera|gerar|cria|criar|um|pdf|do|da|de)\b/gi,
@@ -1127,7 +1153,7 @@ ${live.text}
     }
 
     /* ---------------- 2. DADOS REAIS DE ELENCO / ESCALAÇÃO ---------------- */
-    if (!incomingImage && FACTUAL_SPORTS_REGEX.test(cleanNoTag)) {
+    if (!incomingImage && !hasFile && FACTUAL_SPORTS_REGEX.test(cleanNoTag)) {
       const wantsPhotoToo =
         generateImage || mode === 'Imagem' || IMAGE_WORD.test(cleanNoTag);
       const live = await searchRealWeb(
@@ -1173,6 +1199,7 @@ ${live.text}
     /* ---------------- 3. VÍDEO ---------------- */
     if (
       !incomingImage &&
+      !hasFile &&
       (mode === 'Vídeo' ||
         /\b(v[ií]deo|clipe|anima[çc][ãa]o)\b/i.test(cleanNoTag))
     ) {
@@ -1228,15 +1255,33 @@ ${live.text}
         (IMAGE_WORD.test(cleanNoTag) && IMAGE_VERB.test(cleanNoTag)));
 
     const wantsImage =
-      wantsPhotoEdit ||
+      !hasFile &&
+      (wantsPhotoEdit ||
       (!incomingImage &&
         (generateImage ||
           mode === 'Imagem' ||
-          (IMAGE_WORD.test(cleanNoTag) && IMAGE_VERB.test(cleanNoTag))));
+          (IMAGE_WORD.test(cleanNoTag) && IMAGE_VERB.test(cleanNoTag)))));
 
     if (wantsImage) {
-      const nsfwNeeded = ADULT_REGEX.test(cleanNoTag);
       const parsedImage = incomingImage ? parseDataUrl(incomingImage) : null;
+
+      if (incomingImage && !parsedImage) {
+        return NextResponse.json({
+          reply:
+            'Não consegui ler essa foto. Envie em JPG, PNG ou WebP (fotos HEIC do iPhone precisam ser convertidas).',
+          conversationId: currentConvId,
+        });
+      }
+
+      if (parsedImage && EXPLICIT_EDIT_BLOCK_REGEX.test(cleanNoTag)) {
+        return NextResponse.json({
+          reply:
+            'Não edito fotos de pessoas reais para criar conteúdo sexual ou nu. Posso mudar roupa, cenário, fundo, estilo ou colocar você em outro lugar.',
+          conversationId: currentConvId,
+        });
+      }
+
+      const nsfwNeeded = !parsedImage && ADULT_REGEX.test(cleanNoTag);
 
       /* 4A. Pedido sem anexo: foto real existente na web quando aplicável */
       if (!parsedImage && !nsfwNeeded) {
@@ -1306,7 +1351,7 @@ ${live.text}
               {
                 role: 'system',
                 content:
-                  'Translate the user photo edit request into a precise English instruction for image-to-image editing. Explicitly instruct to keep the exact same face, identity, skin tone, hair, and facial features of the person in the input photo, applying only the requested scene, pose, clothing, or companion. Return ONLY the English prompt.',
+                  'Translate the user photo edit request into a precise English instruction for editing the attached photo. The person in the photo is the user themself. Explicitly instruct to keep the exact same face, identity, skin tone, hair, body proportions and facial features of the person in the input photo, changing ONLY what the user asked (scene, background, clothing, pose, added companion or object) and leaving everything else untouched. Return ONLY the English prompt.',
               },
               { role: 'user', content: cleanNoTag },
             ],
@@ -1325,22 +1370,31 @@ ${live.text}
       let providerUsed = 'cf-flux-1-schnell';
       let lastError: string | undefined;
 
-      if (parsedImage && !nsfwNeeded) {
-        /* Edição de foto anexada: tenta AI Horde img2img (sem travar por falta de crédito na OpenAI) */
-        const hordeEdit = await generateAiHordeImage(promptEn, {
-          nsfw: false,
-          incomingBase64: parsedImage.base64,
-        });
-        providerUsed = hordeEdit.modelUsed;
-        if (hordeEdit.dataUrl) {
-          finalImageUrl = hordeEdit.dataUrl;
+      if (parsedImage) {
+        /* Edição de foto anexada: OpenAI primeiro (mantém o rosto); AI Horde
+           (SD 1.5 img2img) só como reserva, pois não preserva a identidade. */
+        const startedAt = Date.now();
+        const oaEdit = await generateOpenAiImage(promptEn, parsedImage);
+        providerUsed = oaEdit.modelUsed;
+        if (oaEdit.dataUrl) {
+          finalImageUrl = oaEdit.dataUrl;
         } else {
-          lastError = hordeEdit.error;
-          const oaEdit = await generateOpenAiImage(promptEn, parsedImage);
-          providerUsed = oaEdit.modelUsed;
-          if (oaEdit.dataUrl) finalImageUrl = oaEdit.dataUrl;
-          else if (!oaEdit.billingOrQuotaError && oaEdit.error) {
-            lastError = oaEdit.error;
+          lastError = oaEdit.error;
+          console.warn('[chat] edição OpenAI falhou:', oaEdit.error);
+          if (Date.now() - startedAt < 20_000) {
+            const hordeEdit = await generateAiHordeImage(promptEn, {
+              nsfw: false,
+              incomingBase64: parsedImage.base64,
+            });
+            providerUsed = hordeEdit.modelUsed;
+            if (hordeEdit.dataUrl) {
+              finalImageUrl = hordeEdit.dataUrl;
+              console.warn(
+                '[chat] usando AI Horde na edição: o rosto pode não ficar idêntico. Configure OPENAI_API_KEY.'
+              );
+            } else {
+              lastError = `${oaEdit.error || ''} | ${hordeEdit.error || ''}`;
+            }
           }
         }
       } else if (!parsedImage && !nsfwNeeded) {
@@ -1362,7 +1416,7 @@ ${live.text}
       } else {
         const hordeNsfw = await generateAiHordeImage(promptEn, {
           nsfw: true,
-          incomingBase64: parsedImage?.base64 || null,
+          incomingBase64: null,
         });
         providerUsed = hordeNsfw.modelUsed;
         if (hordeNsfw.dataUrl) finalImageUrl = hordeNsfw.dataUrl;
@@ -1420,13 +1474,35 @@ ${live.text}
       .filter((m) => Boolean(m.content))
       .slice(-10);
 
-    const live = await searchRealWeb(cleanNoTag, false);
+    // Busca na web só faz sentido para perguntas soltas, não para foto/arquivo.
+    const live =
+      incomingImage || hasFile
+        ? {
+            text: `Data e hora atual (Brasília): ${new Date().toLocaleString(
+              'pt-BR',
+              {
+                timeZone: 'America/Sao_Paulo',
+                dateStyle: 'full',
+                timeStyle: 'short',
+              }
+            )}.`,
+            usedSearch: false,
+            sources: [] as { title: string; url: string }[],
+          }
+        : await searchRealWeb(cleanNoTag, false);
     const selectedChatModel = incomingImage ? visionModel : textModel;
+
+    const visionRules = incomingImage
+      ? `\n\n# FOTO ANEXADA\nO usuário enviou uma foto. Analise-a de verdade: descreva o que vê (pessoas, roupas, expressão, cenário, objetos, texto) e responda ao pedido. Você não identifica pessoas reais pelo rosto, mas se o usuário disser quem é (ex.: "sou eu"), trate isso como verdade e não diga que "não reconhece". Se o usuário quiser alterar a foto (fundo, roupa, objetos, cenário), diga que pode editar e peça o que mudar.`
+      : '';
+    const fileRules = hasFile
+      ? `\n\n# ARQUIVO ANEXADO\nO usuário anexou "${fileName}". O conteúdo está na mensagem dele, depois de "--- CONTEÚDO DO ARQUIVO ---". Se for um projeto (zip), explique o que ele faz, a stack, a estrutura, pontos fortes, bugs/riscos concretos (cite arquivo e trecho) e melhorias priorizadas. Baseie-se só no que foi enviado; se algo foi cortado ou omitido, diga isso em vez de inventar.`
+      : '';
 
     const apiMessages: ChatMessageItem[] = [
       {
         role: 'system',
-        content: `Você é o NemoAI. Escreve em português do Brasil, direto e sem enrolação.\n\n# AGORA\n${live.text}`,
+        content: `Você é o NemoAI. Escreve em português do Brasil, direto e sem enrolação.${visionRules}${fileRules}\n\n# AGORA\n${live.text}`,
       },
       ...history,
     ];
@@ -1442,6 +1518,13 @@ ${live.text}
           { type: 'image_url', image_url: { url: incomingImage } },
         ],
       });
+    } else if (hasFile) {
+      apiMessages.push({
+        role: 'user',
+        content: `${
+          cleanNoTag || 'Analisa o arquivo anexado.'
+        }\n\n--- CONTEÚDO DO ARQUIVO ---\n${fileText}`,
+      });
     } else {
       apiMessages.push({ role: 'user', content: cleanNoTag });
     }
@@ -1449,8 +1532,8 @@ ${live.text}
     const completion = await groq.chat.completions.create({
       model: selectedChatModel,
       messages: apiMessages as never,
-      temperature: 0.7,
-      max_tokens: 2048,
+      temperature: hasFile ? 0.3 : 0.7,
+      max_tokens: hasFile ? 2800 : 2048,
     });
 
     const reply =
