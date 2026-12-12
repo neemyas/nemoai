@@ -339,6 +339,22 @@ function extractYouTubeId(url: string): string | null {
   }
 }
 
+function normalizeSearchTokens(text: string): string[] {
+  const stop = new Set([
+    'jogo', 'jogos', 'partida', 'partidas', 'hoje', 'ontem', 'amanha', 'amanhã',
+    'placar', 'resultado', 'resultados', 'gol', 'gols', 'melhores', 'momentos',
+    'ao', 'vivo', 'quanto', 'ficou', 'quem', 'ganhou', 'contra', 'versus',
+    'youtube', 'com', 'sem', 'para', 'por', 'dos', 'das', 'que', 'qual', 'onde',
+  ]);
+  return text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 3 && !stop.has(t));
+}
+
 async function searchYouTubeHighlights(
   matchQuery: string,
   contextSummary = ''
@@ -346,14 +362,20 @@ async function searchYouTubeHighlights(
   const tavilyKey = process.env.TAVILY_API_KEY?.trim();
   if (!tavilyKey) return null;
 
-  const opponentMatch =
-    /\b(mamelodi(?:\s+sundowns)?|flamengo|corinthians|s[ãa]o\s+paulo|santos|vasco|botafogo|fluminense|gr[êe]mio|internacional|cruzeiro|atl[ée]tico|bahia|fortaleza|real\s+madrid|barcelona|chelsea|city|liverpool|bayern)\b/i.exec(
-      `${matchQuery} ${contextSummary}`
-    );
-  const opponentTerm = opponentMatch?.[0] || '';
-  const refinedQuery = opponentTerm
-    ? `Palmeiras ${opponentTerm} melhores momentos gols youtube`
-    : `${matchQuery} melhores momentos gols youtube`;
+  const queryTokens = normalizeSearchTokens(matchQuery);
+  const contextMatchLine =
+    /(?:jogo\s+de\s+hoje|semifinal|final|contra)\s+[^\n.]+/i.exec(
+      contextSummary
+    )?.[0] || '';
+  const contextTokens = normalizeSearchTokens(contextMatchLine).slice(0, 4);
+  const effectiveTokens = Array.from(
+    new Set([...queryTokens, ...contextTokens])
+  );
+
+  const refinedQuery =
+    effectiveTokens.length > 0
+      ? `${effectiveTokens.join(' ')} melhores momentos gols youtube`
+      : `${matchQuery} melhores momentos gols youtube`;
 
   try {
     const resp = await fetch('https://api.tavily.com/search', {
@@ -366,7 +388,7 @@ async function searchYouTubeHighlights(
       body: JSON.stringify({
         api_key: tavilyKey,
         query: refinedQuery,
-        max_results: 6,
+        max_results: 8,
         search_depth: 'basic',
         include_domains: ['youtube.com', 'youtu.be', 'm.youtube.com'],
       }),
@@ -379,32 +401,41 @@ async function searchYouTubeHighlights(
       ? data.results
       : [];
 
-    let fallbackMatch: YouTubeMatch | null = null;
+    let bestMatch: YouTubeMatch | null = null;
+    let bestScore = -1;
 
     for (const r of results) {
       if (!r.url) continue;
       const vid = extractYouTubeId(r.url);
       if (!vid) continue;
       const title = (r.title || 'Melhores momentos do jogo').trim();
-      const candidate: YouTubeMatch = {
-        videoId: vid,
-        url: `https://www.youtube.com/watch?v=${vid}`,
-        title,
-      };
+      const normTitle = title
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
 
-      if (!fallbackMatch) fallbackMatch = candidate;
+      let score = 0;
+      for (const tok of queryTokens) {
+        if (normTitle.includes(tok)) score += 3;
+      }
+      for (const tok of contextTokens) {
+        if (normTitle.includes(tok)) score += 2;
+      }
+      if (/melhores\s+momentos|highlights|gols|goals/i.test(normTitle)) {
+        score += 1;
+      }
 
-      const normTitle = title.toLowerCase();
-      if (
-        !opponentTerm ||
-        normTitle.includes(opponentTerm.toLowerCase()) ||
-        /intercontinental|mamelodi|sundowns/i.test(normTitle)
-      ) {
-        return candidate;
+      if (score > bestScore) {
+        bestScore = score;
+        bestMatch = {
+          videoId: vid,
+          url: `https://www.youtube.com/watch?v=${vid}`,
+          title,
+        };
       }
     }
 
-    return fallbackMatch;
+    return bestMatch;
   } catch {
     return null;
   }
