@@ -635,7 +635,7 @@ async function generateOpenAiImage(
       }
 
       const item = Array.isArray(data?.data) ? data.data[0] : undefined;
-            if (typeof item?.b64_json === 'string' && item.b64_json.length > 50) {
+      if (typeof item?.b64_json === 'string' && item.b64_json.length > 50) {
         return {
           dataUrl: `data:image/png;base64,${item.b64_json}`,
           modelUsed: `openai:${modelName}`,
@@ -1336,8 +1336,7 @@ async function describeAttachedPhotoForEdit(
       temperature: 0.25,
       max_tokens: 220,
     });
-    const out = res.choices[0]?.messa
-    ge?.content?.trim();
+    const out = res.choices[0]?.message?.content?.trim();
     if (out) return out;
   } catch {}
   return '';
@@ -1974,7 +1973,8 @@ export async function POST(req: NextRequest) {
             finalImageUrl = veniceRes.dataUrl;
           } else {
             recordError(veniceRes.error);
-                    }
+          }
+        }
       } else {
         const hordeRes = await generateAiHordeImage(englishPrompt, {
           nsfw: true,
@@ -2202,5 +2202,4 @@ export async function POST(req: NextRequest) {
         : err.message;
     return NextResponse.json({ error: errorMessage }, { status: 500 });
   }
-  }
-  
+}
