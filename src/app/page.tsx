@@ -1,8 +1,10 @@
+// src/app/page.tsx
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { buildZipDigest } from '@/lib/zip-digest';
+import YouTubePiPPlayer from '@/components/YouTubePiPPlayer';
 import {
   Plus,
   MessageSquare,
@@ -30,6 +32,7 @@ import {
   Check,
   Copy,
   FileText,
+  PlaySquare,
 } from 'lucide-react';
 import { PLANS, PlanId } from '@/lib/plans';
 
@@ -53,6 +56,9 @@ type Message = {
   videoSrc?: string;
   videoDownloadUrl?: string;
   attachmentName?: string;
+  youtubeVideoId?: string;
+  youtubeUrl?: string;
+  youtubeTitle?: string;
 };
 
 type Conversation = {
@@ -78,178 +84,11 @@ const STORAGE_GOOGLE_USER_KEY = 'nemoai_google_user_v2';
 const STORAGE_MEMORY_KEY = 'nemoai_memory_indefinite_v2';
 
 function getConvStorageKey(userId: string) {
-  return `nemoai_convs_${userId}_v2`;
-}
-
-function getDeletedConvKey(userId: string) {
-  return `nemoai_deleted_convs_${userId}_v2`;
+  return `nemoai_convs_${userId}_v2`; }  function getDeletedConvKey(userId: string) { return `nemoai_deleted_convs_${userId}_v2`;
 }
 
 function getMemoryNotesKey(userId: string) {
-  return `nemoai_memory_notes_${userId}_v2`;
-}
-
-function isUuid(value: string | null | undefined): boolean {
-  if (!value) return false;
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-    value
-  );
-}
-
-function inferQuickTopicTitle(text: string): string {
-  const cleaned = text
-    .replace(/\[(?:Imagem|Arquivo)[^\]]*\]/gi, ' ')
-    .replace(/https?:\/\/\S+/gi, ' ')
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-    .trim();
-
-  const stopWords = new Set([
-    'boa', 'noite', 'bom', 'dia', 'tarde', 'ola', 'olá', 'oi', 'ei', 'eai',
-    'tudo', 'bem', 'beleza', 'salve', 'me', 'de', 'da', 'do', 'das', 'dos',
-    'pra', 'para', 'por', 'com', 'sem', 'que', 'qual', 'quais', 'quem', 'onde',
-    'como', 'quando', 'um', 'uma', 'uns', 'umas', 'o', 'a', 'os', 'as', 'em',
-    'no', 'na', 'nos', 'nas', 'ao', 'aos', 'eu', 'voce', 'você', 'envie',
-    'mande', 'fale', 'diga', 'quero', 'preciso', 'pode', 'consegue', 'sobre',
-  ]);
-
-  const words = cleaned
-    .split(/\s+/)
-    .map((w) => w.trim())
-    .filter((w) => w.length > 2 && !stopWords.has(w.toLowerCase()));
-
-  if (words.length === 0) return 'Bate-papo geral';
-  return words
-    .slice(0, 3)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
-    .join(' ');
-}
-
-function extractMarkdownImage(content: string): {
-  cleanText: string;
-  imageUrl?: string;
-} {
-  const match = content.match(/!\[[^\]]*\]\(([^)]+)\)/);
-  if (!match) {
-    return { cleanText: content };
-  }
-  const imageUrl = match[1]?.trim();
-  const cleanText = content.replace(match[0], '').trim();
-  return { cleanText, imageUrl: imageUrl || undefined };
-}
-
-function buildDownloadHref(imageSrc: string, downloadUrl?: string): string {
-  if (downloadUrl) return downloadUrl;
-  if (imageSrc.startsWith('data:')) return imageSrc;
-  return `${imageSrc}${imageSrc.includes('?') ? '&' : '?'}dl=1`;
-}
-
-function compressImageFile(
-  file: File,
-  maxSide = 1024,
-  quality = 0.8
-): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Falha ao ler imagem.'));
-    reader.onload = () => {
-      const rawDataUrl =
-        typeof reader.result === 'string' ? reader.result : '';
-      if (!rawDataUrl) {
-        reject(new Error('Imagem inválida.'));
-        return;
-      }
-      const img = new Image();
-      img.onerror = () => {
-        // Se o navegador não decodifica (ex.: HEIC do iPhone), o servidor
-        // também não consegue ler. Só deixa passar formatos suportados.
-        if (/^data:image\/(jpeg|jpg|png|webp|gif)[;,]/i.test(rawDataUrl)) {
-          resolve(rawDataUrl);
-        } else {
-          reject(
-            new Error(
-              'Formato de imagem não suportado (HEIC?). Use JPG, PNG ou WebP.'
-            )
-          );
-        }
-      };
-      img.onload = () => {
-        const w = img.width || maxSide;
-        const h = img.height || maxSide;
-        const scale = Math.min(1, maxSide / Math.max(w, h));
-        const targetW = Math.max(1, Math.round(w * scale));
-        const targetH = Math.max(1, Math.round(h * scale));
-
-        const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(rawDataUrl);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, targetW, targetH);
-        resolve(canvas.toDataURL('image/jpeg', quality));
-      };
-      img.src = rawDataUrl;
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
-function isSafeUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  } catch {
-    return false;
-  }
-}
-
-function renderLinkNode(
-  href: string,
-  label: string,
-  key: string | number
-): React.ReactNode {
-  const cleanHref = href.trim();
-  if (!isSafeUrl(cleanHref)) {
-    return <React.Fragment key={key}>{label}</React.Fragment>;
-  }
-  return (
-    <a
-      key={key}
-      href={cleanHref}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="underline decoration-emerald-400/70 underline-offset-2 text-emerald-300 hover:text-emerald-200 break-all transition"
-    >
-      {label}
-    </a>
-  );
-}
-
-function renderInlineFormatting(text: string): React.ReactNode[] {
-  const tokenRegex =
-    /(\[[^\]]+\]\((?:https?:\/\/)[^\s)]+\)|https?:\/\/[^\s<>()]+|\*\*[^*]+\*\*)/g;
-  const parts = text.split(tokenRegex);
-
-  return parts.map((part, idx) => {
-    if (!part) return null;
-
-    const mdLinkMatch = part.match(
-      /^\[([^\]]+)\]\(((?:https?:\/\/)[^\s)]+)\)$/
-    );
-    if (mdLinkMatch) {
-      return renderLinkNode(mdLinkMatch[2], mdLinkMatch[1], idx);
-    }
-
-    if (/^https?:\/\//i.test(part)) {
-      const trailingPunct = part.match(/[.,;!?]+$/)?.[0] || '';
-      const cleanUrl = trailingPunct
-        ? part.slice(0, -trailingPunct.length)
-        : part;
-      return (
-        <React.Fragment key={idx}>
-          {renderLinkNode(cleanUrl, cleanUrl, `${idx}-a`)}
+  return `nemoai_memory_notes_${userId}_v2`; }  function isUuid(value: string \vert{} null \vert{} undefined): boolean { if (!value) return false; return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test( value ); }  function inferQuickTopicTitle(text: string): string { const cleaned = text .replace(/\[(?:Imagem\vert{}Arquivo)[^\]]*\]/gi, ' ') .replace(/https?:\/\/\S+/gi, ' ') .replace(/[^\p{L}\p{N}\s]/gu, ' ') .trim();  const stopWords = new Set([ 'boa', 'noite', 'bom', 'dia', 'tarde', 'ola', 'olá', 'oi', 'ei', 'eai', 'tudo', 'bem', 'beleza', 'salve', 'me', 'de', 'da', 'do', 'das', 'dos', 'pra', 'para', 'por', 'com', 'sem', 'que', 'qual', 'quais', 'quem', 'onde', 'como', 'quando', 'um', 'uma', 'uns', 'umas', 'o', 'a', 'os', 'as', 'em', 'no', 'na', 'nos', 'nas', 'ao', 'aos', 'eu', 'voce', 'você', 'envie', 'mande', 'fale', 'diga', 'quero', 'preciso', 'pode', 'consegue', 'sobre', ]);  const words = cleaned .split(/\s+/) .map((w) => w.trim()) .filter((w) => w.length > 2 && !stopWords.has(w.toLowerCase()));  if (words.length === 0) return 'Bate-papo geral'; return words .slice(0, 3) .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()) .join(' '); }  function extractMarkdownImage(content: string): { cleanText: string; imageUrl?: string; } { const match = content.match(/!\[[^\]]*\]\(([^)]+)\)/); if (!match) { return { cleanText: content }; } const imageUrl = match[1]?.trim(); const cleanText = content.replace(match[0], '').trim(); return { cleanText, imageUrl: imageUrl \vert{}\vert{} undefined }; }  function buildDownloadHref(imageSrc: string, downloadUrl?: string): string { if (downloadUrl) return downloadUrl; if (imageSrc.startsWith('data:')) return imageSrc; return `${imageSrc}${imageSrc.includes('?') ? '&' : '?'}dl=1`; }  function compressImageFile( file: File, maxSide = 1024, quality = 0.8 ): Promise<string> { return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onerror = () => reject(new Error('Falha ao ler imagem.')); reader.onload = () => { const rawDataUrl = typeof reader.result === 'string' ? reader.result : ''; if (!rawDataUrl) { reject(new Error('Imagem inválida.')); return; } const img = new Image(); img.onerror = () => { if (/^data:image\/(jpeg\vert{}jpg\vert{}png\vert{}webp\vert{}gif)[;,]/i.test(rawDataUrl)) { resolve(rawDataUrl); } else { reject( new Error( 'Formato de imagem não suportado (HEIC?). Use JPG, PNG ou WebP.' ) ); } }; img.onload = () => { const w = img.width \vert{}\vert{} maxSide; const h = img.height \vert{}\vert{} maxSide; const scale = Math.min(1, maxSide / Math.max(w, h)); const targetW = Math.max(1, Math.round(w * scale)); const targetH = Math.max(1, Math.round(h * scale));  const canvas = document.createElement('canvas'); canvas.width = targetW; canvas.height = targetH; const ctx = canvas.getContext('2d'); if (!ctx) { resolve(rawDataUrl); return; } ctx.drawImage(img, 0, 0, targetW, targetH); resolve(canvas.toDataURL('image/jpeg', quality)); }; img.src = rawDataUrl; }; reader.readAsDataURL(file); }); }  function isSafeUrl(url: string): boolean { try { const parsed = new URL(url); return parsed.protocol === 'https:' \vert{}\vert{} parsed.protocol === 'http:'; } catch { return false; } }  function renderLinkNode( href: string, label: string, key: string \vert{} number ): React.ReactNode { const cleanHref = href.trim(); if (!isSafeUrl(cleanHref)) { return <React.Fragment key={key}>{label}</React.Fragment>; } return ( <a key={key} href={cleanHref} target="_blank" rel="noopener noreferrer" className="underline decoration-emerald-400/70 underline-offset-2 text-emerald-300 hover:text-emerald-200 break-all transition" > {label} </a> ); }  function renderInlineFormatting(text: string): React.ReactNode[] { const tokenRegex = /(\[[^\]]+\]\((?:https?:\/\/)[^\s)]+\)\vert{}https?:\/\/[^\s<>()]+\vert{}\*\*[^*]+\*\*)/g; const parts = text.split(tokenRegex);  return parts.map((part, idx) => { if (!part) return null;  const mdLinkMatch = part.match( /^\[([^\]]+)\]\(((?:https?:\/\/)[^\s)]+)\)$/ ); if (mdLinkMatch) { return renderLinkNode(mdLinkMatch[2], mdLinkMatch[1], idx); }  if (/^https?:\/\//i.test(part)) { const trailingPunct = part.match(/[.,;!?]+$/)?.[0] \vert{}\vert{} ''; const cleanUrl = trailingPunct ? part.slice(0, -trailingPunct.length) : part; return ( <React.Fragment key={idx}> {renderLinkNode(cleanUrl, cleanUrl, `${idx}-a`)}
           {trailingPunct}
         </React.Fragment>
       );
@@ -322,7 +161,6 @@ function FormattedPlainText({ text }: { text: string }) {
 
 type TextSegment = { type: 'text' | 'code'; content: string; lang?: string };
 
-/** Separa o texto em trechos normais e blocos de código (```lang ... ```). */
 function splitCodeSegments(text: string): TextSegment[] {
   const segs: TextSegment[] = [];
   const re = /```([^\n`]*)\n([\s\S]*?)(?:```|$)/g;
@@ -359,14 +197,13 @@ function guessCodeFileName(lang: string, code: string): string {
   return `codigo-nemoai.${ext[lang.toLowerCase()] || 'txt'}`;
 }
 
-/* ---------- Colorização de código (sem bibliotecas) ---------- */
 const CODE_COLORS = {
-  plain: 'text-zinc-100', // branco
-  keyword: 'text-violet-300', // lilás
-  string: 'text-green-300', // verde
-  number: 'text-orange-300', // laranja
-  func: 'text-sky-300', // azul
-  comment: 'text-zinc-500', // cinza
+  plain: 'text-zinc-100',
+  keyword: 'text-violet-300',
+  string: 'text-green-300',
+  number: 'text-orange-300',
+  func: 'text-sky-300',
+  comment: 'text-zinc-500',
 } as const;
 type CodeTokenKind = keyof typeof CODE_COLORS;
 
@@ -412,11 +249,11 @@ function tokenizeCode(
   const isSql = ['sql', 'psql', 'postgres', 'pgsql'].includes(l);
   const isJson = l === 'json' || l === 'jsonc';
   const re = new RegExp(
-    `(${commentPattern(lang)})|` + // 1 comentário
-      `("(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'|` + "`(?:\\\\.|[^`\\\\])*`)|" + // 2 texto
-      `(\\b\\d[\\d_]*(?:\\.\\d+)?(?:e[+-]?\\d+)?\\b)|` + // 3 número
-      `([A-Za-z_$][\\w$]*)|` + // 4 identificador
-      `([\\s\\S])`, // 5 qualquer outro
+    `(${commentPattern(lang)})|` +
+      `("(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'|` + "`(?:\\\\.|[^`\\\\])*`)|" +
+      `(\\b\\d[\\d_]*(?:\\.\\d+)?(?:e[+-]?\\d+)?\\b)|` +
+      `([A-Za-z_$][\\w$]*)|` +
+      `([\\s\\S])`,
     'g'
   );
 
@@ -580,6 +417,12 @@ export default function NemoAIPage() {
     src: string;
     alt: string;
     downloadHref?: string;
+  } | null>(null);
+
+  const [activePiPVideo, setActivePiPVideo] = useState<{
+    videoId: string;
+    url: string;
+    title?: string;
   } | null>(null);
 
   const [memoryActive, setMemoryActive] = useState<boolean>(true);
@@ -758,6 +601,7 @@ export default function NemoAIPage() {
       setMessages([]);
       setMemoryNotes([]);
       setCurrentPlan('free');
+      setActivePiPVideo(null);
       return;
     }
 
@@ -1030,6 +874,7 @@ export default function NemoAIPage() {
     setCurrentUser(null);
     setAuthMode('login');
     setSidebarOpen(false);
+    setActivePiPVideo(null);
   }
 
   async function transcribeAudioBlob(
@@ -1435,6 +1280,9 @@ export default function NemoAIPage() {
       let generatedFileMimeType: string | undefined;
       let generatedVideoSrc: string | undefined;
       let generatedVideoDownloadUrl: string | undefined;
+      let ytVideoId: string | undefined;
+      let ytUrl: string | undefined;
+      let ytTitle: string | undefined;
       let returnedConvId: string | undefined;
       let returnedTopicTitle: string | undefined;
 
@@ -1527,6 +1375,26 @@ export default function NemoAIPage() {
           ? data.videoDownloadUrl
           : undefined;
 
+      if (
+        typeof data?.youtubeVideoId === 'string' &&
+        data.youtubeVideoId.trim() &&
+        typeof data?.youtubeUrl === 'string' &&
+        data.youtubeUrl.trim()
+      ) {
+        ytVideoId = data.youtubeVideoId.trim();
+        ytUrl = data.youtubeUrl.trim();
+        ytTitle =
+          typeof data?.youtubeTitle === 'string' && data.youtubeTitle.trim()
+            ? data.youtubeTitle.trim()
+            : 'Melhores momentos do jogo';
+
+        setActivePiPVideo({
+          videoId: ytVideoId,
+          url: ytUrl,
+          title: ytTitle,
+        });
+      }
+
       if (typeof data?.topicTitle === 'string' && data.topicTitle.trim()) {
         returnedTopicTitle = data.topicTitle.trim();
       }
@@ -1567,6 +1435,9 @@ export default function NemoAIPage() {
           fileMimeType: generatedFileMimeType,
           videoSrc: generatedVideoSrc,
           videoDownloadUrl: generatedVideoDownloadUrl,
+          youtubeVideoId: ytVideoId,
+          youtubeUrl: ytUrl,
+          youtubeTitle: ytTitle,
         },
       ];
 
@@ -1672,9 +1543,6 @@ export default function NemoAIPage() {
           rawText || 'Lê e descreve o que aparece nesta imagem em detalhe:'
         }\n\n[Imagem anexada: ${currentFile.name}]`;
       } else if (currentFile.textContent) {
-        // O conteúdo vai no campo `file` da requisição (não dentro da mensagem),
-        // para que palavras como "json" ou "pdf" dentro do arquivo não ativem
-        // os atalhos de PDF/vídeo/imagem do servidor.
         const isZip = currentFile.type === 'application/zip';
         combinedMessage = `${
           rawText ||
@@ -2374,6 +2242,28 @@ export default function NemoAIPage() {
                         <div>{textToShow}</div>
                       ))}
 
+                    {msg.role === 'assistant' &&
+                      msg.youtubeVideoId &&
+                      msg.youtubeUrl && (
+                        <div className="pt-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setActivePiPVideo({
+                                videoId: msg.youtubeVideoId!,
+                                url: msg.youtubeUrl!,
+                                title:
+                                  msg.youtubeTitle || 'Melhores momentos',
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-emerald-300 transition"
+                          >
+                            <PlaySquare className="w-3.5 h-3.5 shrink-0" />
+                            <span>Abrir mini player PiP</span>
+                          </button>
+                        </div>
+                      )}
+
                     {fileDownloadHref && (
                       <div className="pt-1">
                         <a
@@ -2517,6 +2407,15 @@ export default function NemoAIPage() {
           </form>
         </div>
       </div>
+
+      {activePiPVideo && (
+        <YouTubePiPPlayer
+          videoId={activePiPVideo.videoId}
+          url={activePiPVideo.url}
+          title={activePiPVideo.title}
+          onClose={() => setActivePiPVideo(null)}
+        />
+      )}
     </div>
   );
 }
