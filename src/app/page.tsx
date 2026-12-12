@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { createClient } from '@supabase/supabase-js';
+import { buildZipDigest } from '@/lib/zip-digest';
 import {
   Plus,
   MessageSquare,
@@ -158,7 +159,19 @@ function compressImageFile(
         return;
       }
       const img = new Image();
-      img.onerror = () => resolve(rawDataUrl);
+      img.onerror = () => {
+        // Se o navegador não decodifica (ex.: HEIC do iPhone), o servidor
+        // também não consegue ler. Só deixa passar formatos suportados.
+        if (/^data:image\/(jpeg|jpg|png|webp|gif)[;,]/i.test(rawDataUrl)) {
+          resolve(rawDataUrl);
+        } else {
+          reject(
+            new Error(
+              'Formato de imagem não suportado (HEIC?). Use JPG, PNG ou WebP.'
+            )
+          );
+        }
+      };
       img.onload = () => {
         const w = img.width || maxSide;
         const h = img.height || maxSide;
@@ -919,26 +932,54 @@ export default function NemoAIPage() {
       return;
     }
 
-    if (file.type.startsWith('image/')) {
+    const isZipFile =
+      /\.zip$/i.test(file.name) ||
+      file.type === 'application/zip' ||
+      file.type === 'application/x-zip-compressed';
+
+    if (isZipFile) {
+      e.target.value = '';
       try {
-        const compressedDataUrl = await compressImageFile(file, 1024, 0.8);
+        const digest = await buildZipDigest(file);
+        setAttachedFile({
+          name: file.name,
+          type: 'application/zip',
+          size: file.size,
+          textContent: digest.text,
+        });
+      } catch (err: unknown) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: `Erro no zip: ${
+              err instanceof Error ? err.message : 'não consegui ler o arquivo.'
+            }`,
+          },
+        ]);
+      }
+      return;
+    }
+
+    if (file.type.startsWith('image/') || /\.(heic|heif)$/i.test(file.name)) {
+      try {
+        const compressedDataUrl = await compressImageFile(file, 1280, 0.85);
         setAttachedFile({
           name: file.name,
           type: 'image/jpeg',
           size: compressedDataUrl.length,
           dataUrl: compressedDataUrl,
         });
-      } catch {
-        const reader = new FileReader();
-        reader.onload = () => {
-          setAttachedFile({
-            name: file.name,
-            type: file.type || 'image/jpeg',
-            size: file.size,
-            dataUrl: typeof reader.result === 'string' ? reader.result : undefined,
-          });
-        };
-        reader.readAsDataURL(file);
+      } catch (err: unknown) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: `Erro na imagem: ${
+              err instanceof Error ? err.message : 'não consegui ler a foto.'
+            }`,
+          },
+        ]);
       }
       e.target.value = '';
       return;
@@ -1220,7 +1261,6 @@ export default function NemoAIPage() {
                   type: options.filePayload.type,
                   size: options.filePayload.size,
                   textContent: options.filePayload.textContent,
-                  dataUrl: options.filePayload.dataUrl,
                 }
               : undefined,
         }),
@@ -1425,10 +1465,16 @@ export default function NemoAIPage() {
           rawText || 'Lê e descreve o que aparece nesta imagem em detalhe:'
         }\n\n[Imagem anexada: ${currentFile.name}]`;
       } else if (currentFile.textContent) {
-        const snippet = currentFile.textContent.slice(0, 12000);
+        // O conteúdo vai no campo `file` da requisição (não dentro da mensagem),
+        // para que palavras como "json" ou "pdf" dentro do arquivo não ativem
+        // os atalhos de PDF/vídeo/imagem do servidor.
+        const isZip = currentFile.type === 'application/zip';
         combinedMessage = `${
-          rawText || 'Analisa o ficheiro enviado:'
-        }\n\n[Arquivo: ${currentFile.name}]\n\`\`\`\n${snippet}\n\`\`\``;
+          rawText ||
+          (isZip
+            ? 'Analisa este projeto (zip): o que ele faz, a estrutura, problemas e melhorias.'
+            : 'Analisa o ficheiro enviado:')
+        }\n\n[Arquivo anexado: ${currentFile.name}]`;
       } else {
         combinedMessage = `${
           rawText || 'Ficheiro anexado:'
@@ -2200,7 +2246,7 @@ export default function NemoAIPage() {
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*,audio/*,.mp3,.wav,.ogg,.m4a,.webm,.txt,.md,.json,.csv,.js,.jsx,.ts,.tsx,.py,.html,.css,.sql,.xml,.yaml,.yml,.log,.pdf"
+              accept="image/*,audio/*,.mp3,.wav,.ogg,.m4a,.webm,.txt,.md,.json,.csv,.js,.jsx,.ts,.tsx,.py,.html,.css,.sql,.xml,.yaml,.yml,.log,.pdf,.zip,application/zip,application/x-zip-compressed"
               onChange={handleFileChange}
               className="hidden"
             />
