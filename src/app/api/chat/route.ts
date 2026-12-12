@@ -79,6 +79,20 @@ const CREATOR_NAME = 'Neemias Rocha';
 const CREATOR_QUESTION_REGEX =
   /\bquem\s+(?:[eé]|foi|era)\s+(?:o\s+|a\s+)?(?:seu|teu|sua|tua)\s+(?:criador|criadora|dono|dona|desenvolvedor|desenvolvedora|programador|programadora|autor|pai)\b|\bquem\s+(?:te|lhe|vc|voc[eê])\s+(?:criou|fez|desenvolveu|programou|inventou|construiu|montou)\b|\bquem\s+(?:criou|fez|desenvolveu|programou|inventou|construiu)\s+(?:voc[eê]|vc|o\s+nemo\s?ai|a\s+nemo\s?ai|esse\s+(?:app|site|sistema|chat|ia)|essa\s+ia)(?![a-zA-ZÀ-ÿ])|\bseu\s+criador\b/i;
 
+/* ---------------- MODO DESENVOLVEDOR (código completo) ---------------- */
+const CODE_REQUEST_REGEX =
+  /\b(c[óo]digo\s+completo|arquivo\s+completo|me\s+(?:envie|mande|manda|passa|passe|d[êe])\s+(?:o\s+|um\s+)?(?:c[óo]digo|arquivo)|escreva\s+(?:o\s+|um\s+|uma\s+)?(?:c[óo]digo|script|componente|fun[çc][ãa]o|rota)|refator\w*|implement\w+)\b/i;
+
+const DEV_SYSTEM_PROMPT = `# MODO DESENVOLVEDOR
+Você é um programador sênior que entrega código pronto para usar. Regras obrigatórias:
+1. Quando pedirem código, entregue o ARQUIVO COMPLETO, do início ao fim, pronto para colar. Nunca use "...", "// resto do código igual" nem "mantenha o que já existe".
+2. Cada arquivo vai em um bloco \`\`\`linguagem. A PRIMEIRA linha do bloco é um comentário com o caminho do arquivo (ex.: // src/app/api/chat/route.ts).
+3. Antes do código: no máximo 2 linhas dizendo o que muda. Depois do código: só o necessário (variáveis de ambiente, comandos, como testar).
+4. Se faltar informação essencial, faça UMA pergunta curta e já siga com a suposição mais razoável.
+5. Se a resposta for grande demais para um bloco só, divida em arquivos ou partes numeradas e diga qual vem na próxima.
+6. Se o usuário não disser a stack, assuma: Next.js (App Router) com TypeScript, Supabase, Groq e Vercel. Comentários e explicações em português do Brasil.
+7. Nunca invente APIs, pacotes ou nomes de campos. Se não tiver certeza, diga.`;
+
 const UNLIMITED_EMAILS = new Set(['neemyasrocha@gmail.com']);
 const isUnlimitedUser = (email?: string) =>
   Boolean(email && UNLIMITED_EMAILS.has(email.trim().toLowerCase()));
@@ -1066,6 +1080,7 @@ export async function POST(req: NextRequest) {
         ? rawFile.name.slice(0, 120)
         : 'arquivo';
     const hasFile = fileText.length > 0;
+    const codeMode = mode === 'Código' || CODE_REQUEST_REGEX.test(rawMessage);
 
     const cleanMessage = rawMessage
       .trim()
@@ -1132,7 +1147,7 @@ export async function POST(req: NextRequest) {
     }
 
     /* ---------------- 1. EXPORTAR PDF / ARQUIVO PARA DOWNLOAD ---------------- */
-    if (!incomingImage && !hasFile && FILE_REQUEST_REGEX.test(cleanNoTag)) {
+    if (!incomingImage && !hasFile && !codeMode && FILE_REQUEST_REGEX.test(cleanNoTag)) {
       const searchQuery = cleanNoTag
         .replace(
           /\b(me\s+envie|envie|mande|gera|gerar|cria|criar|um|pdf|do|da|de)\b/gi,
@@ -1275,7 +1290,7 @@ ${live.text}
     }
 
     /* ---------------- 2. DADOS REAIS DE ELENCO / ESCALAÇÃO ---------------- */
-    if (!incomingImage && !hasFile && FACTUAL_SPORTS_REGEX.test(cleanNoTag)) {
+    if (!incomingImage && !hasFile && !codeMode && FACTUAL_SPORTS_REGEX.test(cleanNoTag)) {
       const wantsPhotoToo =
         generateImage || mode === 'Imagem' || IMAGE_WORD.test(cleanNoTag);
       const live = await searchRealWeb(
@@ -1322,6 +1337,7 @@ ${live.text}
     if (
       !incomingImage &&
       !hasFile &&
+      !codeMode &&
       (mode === 'Vídeo' ||
         /\b(v[ií]deo|clipe|anima[çc][ãa]o)\b/i.test(cleanNoTag))
     ) {
@@ -1378,6 +1394,7 @@ ${live.text}
 
     const wantsImage =
       !hasFile &&
+      !codeMode &&
       (wantsPhotoEdit ||
       (!incomingImage &&
         (generateImage ||
@@ -1618,7 +1635,7 @@ ${live.text}
 
     // Busca na web só faz sentido para perguntas soltas, não para foto/arquivo.
     const live =
-      incomingImage || hasFile
+      incomingImage || hasFile || codeMode
         ? {
             text: `Data e hora atual (Brasília): ${new Date().toLocaleString(
               'pt-BR',
@@ -1641,10 +1658,12 @@ ${live.text}
       ? `\n\n# ARQUIVO ANEXADO\nO usuário anexou "${fileName}". O conteúdo está na mensagem dele, depois de "--- CONTEÚDO DO ARQUIVO ---". Se for um projeto (zip), explique o que ele faz, a stack, a estrutura, pontos fortes, bugs/riscos concretos (cite arquivo e trecho) e melhorias priorizadas. Baseie-se só no que foi enviado; se algo foi cortado ou omitido, diga isso em vez de inventar.`
       : '';
 
+    const devRules = codeMode ? `\n\n${DEV_SYSTEM_PROMPT}` : '';
+
     const apiMessages: ChatMessageItem[] = [
       {
         role: 'system',
-        content: `Você é o NemoAI. Seu criador é ${CREATOR_NAME}, programador e desenvolvedor. Escreve em português do Brasil, direto e sem enrolação.${visionRules}${fileRules}\n\n# AGORA\n${live.text}`,
+        content: `Você é o NemoAI. Seu criador é ${CREATOR_NAME}, programador e desenvolvedor. Escreve em português do Brasil, direto e sem enrolação.${visionRules}${fileRules}${devRules}\n\n# AGORA\n${live.text}`,
       },
       // com arquivo anexado, o histórico fica de fora para caber no limite de tokens
       ...(hasFile ? [] : fitHistory(history)),
@@ -1672,12 +1691,12 @@ ${live.text}
       apiMessages.push({ role: 'user', content: cleanNoTag });
     }
 
-    const runCompletion = () =>
+    const runCompletion = (maxTokens?: number) =>
       groq.chat.completions.create({
         model: selectedChatModel,
         messages: apiMessages as never,
-        temperature: hasFile ? 0.3 : 0.7,
-        max_tokens: hasFile ? 2500 : 2048,
+        temperature: codeMode ? 0.2 : hasFile ? 0.3 : 0.7,
+        max_tokens: maxTokens ?? (codeMode ? 6000 : hasFile ? 2500 : 2048),
       });
 
     let completion;
@@ -1700,15 +1719,57 @@ ${live.text}
           };
         }
         apiMessages.splice(0, apiMessages.length, sysMsg, last);
-        completion = await runCompletion();
+        completion = await runCompletion(codeMode ? 3500 : undefined);
       } else {
         throw e;
       }
     }
 
-    const reply =
-      completion.choices[0]?.message?.content?.trim() ||
+    const stripThink = (t: string) =>
+      t.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+
+    let reply =
+      stripThink(completion.choices[0]?.message?.content || '') ||
       'Não saiu resposta agora.';
+
+    if (codeMode) {
+      // Se o modelo parou no limite de tokens, pede para continuar de onde parou
+      // (até 2 vezes) e costura o resultado, para o arquivo sair completo.
+      let finish = completion.choices[0]?.finish_reason;
+      let rounds = 0;
+      while (finish === 'length' && rounds < 2) {
+        rounds++;
+        try {
+          const more = await groq.chat.completions.create({
+            model: selectedChatModel,
+            messages: [
+              apiMessages[0],
+              { role: 'user', content: cleanNoTag.slice(0, 1500) },
+              { role: 'assistant', content: reply.slice(-3000) },
+              {
+                role: 'user',
+                content:
+                  'Sua resposta foi cortada pelo limite de tamanho. Continue EXATAMENTE do ponto em que parou, sem repetir nada que já escreveu e sem reabrir blocos de código que ainda estão abertos. Termine o código por completo.',
+              },
+            ] as never,
+            temperature: 0.2,
+            max_tokens: 6000,
+          });
+          const extra = stripThink(more.choices[0]?.message?.content || '');
+          if (!extra) break;
+          reply += extra.startsWith('\n') ? extra : `\n${extra}`;
+          finish = more.choices[0]?.finish_reason;
+        } catch {
+          break;
+        }
+      }
+      if (finish === 'length') {
+        reply +=
+          '\n\n(A resposta ficou muito grande e foi cortada. Peça: "continue" ou peça o próximo arquivo separadamente.)';
+      }
+      // fecha bloco de código que ficou aberto
+      if ((reply.match(/```/g) || []).length % 2 === 1) reply += '\n```';
+    }
 
     if (currentConvId && sb) {
       try {
