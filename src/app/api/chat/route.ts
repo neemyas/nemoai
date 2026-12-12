@@ -340,10 +340,20 @@ function extractYouTubeId(url: string): string | null {
 }
 
 async function searchYouTubeHighlights(
-  matchQuery: string
+  matchQuery: string,
+  contextSummary = ''
 ): Promise<YouTubeMatch | null> {
   const tavilyKey = process.env.TAVILY_API_KEY?.trim();
   if (!tavilyKey) return null;
+
+  const opponentMatch =
+    /\b(mamelodi(?:\s+sundowns)?|flamengo|corinthians|s[ãa]o\s+paulo|santos|vasco|botafogo|fluminense|gr[êe]mio|internacional|cruzeiro|atl[ée]tico|bahia|fortaleza|real\s+madrid|barcelona|chelsea|city|liverpool|bayern)\b/i.exec(
+      `${matchQuery} ${contextSummary}`
+    );
+  const opponentTerm = opponentMatch?.[0] || '';
+  const refinedQuery = opponentTerm
+    ? `Palmeiras ${opponentTerm} melhores momentos gols youtube`
+    : `${matchQuery} melhores momentos gols youtube`;
 
   try {
     const resp = await fetch('https://api.tavily.com/search', {
@@ -355,7 +365,7 @@ async function searchYouTubeHighlights(
       signal: AbortSignal.timeout(12_000),
       body: JSON.stringify({
         api_key: tavilyKey,
-        query: `${matchQuery} melhores momentos gols youtube`,
+        query: refinedQuery,
         max_results: 6,
         search_depth: 'basic',
         include_domains: ['youtube.com', 'youtu.be', 'm.youtube.com'],
@@ -369,18 +379,32 @@ async function searchYouTubeHighlights(
       ? data.results
       : [];
 
+    let fallbackMatch: YouTubeMatch | null = null;
+
     for (const r of results) {
       if (!r.url) continue;
       const vid = extractYouTubeId(r.url);
-      if (vid) {
-        return {
-          videoId: vid,
-          url: `https://www.youtube.com/watch?v=${vid}`,
-          title: (r.title || 'Melhores momentos do jogo').trim(),
-        };
+      if (!vid) continue;
+      const title = (r.title || 'Melhores momentos do jogo').trim();
+      const candidate: YouTubeMatch = {
+        videoId: vid,
+        url: `https://www.youtube.com/watch?v=${vid}`,
+        title,
+      };
+
+      if (!fallbackMatch) fallbackMatch = candidate;
+
+      const normTitle = title.toLowerCase();
+      if (
+        !opponentTerm ||
+        normTitle.includes(opponentTerm.toLowerCase()) ||
+        /intercontinental|mamelodi|sundowns/i.test(normTitle)
+      ) {
+        return candidate;
       }
     }
-    return null;
+
+    return fallbackMatch;
   } catch {
     return null;
   }
@@ -1798,7 +1822,7 @@ ${live.text}
     }
 
     const ytHighlights = isFootballQuery
-      ? await searchYouTubeHighlights(cleanNoTag)
+      ? await searchYouTubeHighlights(cleanNoTag, live.text)
       : null;
 
     const selectedChatModel = incomingImage
