@@ -1039,7 +1039,7 @@ export async function POST(req: NextRequest) {
     } | null;
     const fileText =
       rawFile && typeof rawFile.textContent === 'string'
-        ? rawFile.textContent.slice(0, 30_000)
+        ? rawFile.textContent.slice(0, 14_000)
         : '';
     const fileName =
       rawFile && typeof rawFile.name === 'string'
@@ -1626,7 +1626,8 @@ ${live.text}
         role: 'system',
         content: `Você é o NemoAI. Seu criador é ${CREATOR_NAME}, programador e desenvolvedor. Escreve em português do Brasil, direto e sem enrolação.${visionRules}${fileRules}\n\n# AGORA\n${live.text}`,
       },
-      ...history,
+      // com arquivo anexado, o histórico fica de fora para caber no limite de tokens
+      ...(hasFile ? [] : history),
     ];
 
     if (incomingImage) {
@@ -1651,12 +1652,33 @@ ${live.text}
       apiMessages.push({ role: 'user', content: cleanNoTag });
     }
 
-    const completion = await groq.chat.completions.create({
-      model: selectedChatModel,
-      messages: apiMessages as never,
-      temperature: hasFile ? 0.3 : 0.7,
-      max_tokens: hasFile ? 2800 : 2048,
-    });
+    const runCompletion = () =>
+      groq.chat.completions.create({
+        model: selectedChatModel,
+        messages: apiMessages as never,
+        temperature: hasFile ? 0.3 : 0.7,
+        max_tokens: hasFile ? 2500 : 2048,
+      });
+
+    let completion;
+    try {
+      completion = await runCompletion();
+    } catch (e: unknown) {
+      const status = (e as { status?: number })?.status;
+      if (hasFile && (status === 413 || status === 429) && fileText.length > 3000) {
+        // limite de tokens/min: tenta de novo com metade do conteúdo
+        const shorter = fileText.slice(0, Math.floor(fileText.length / 2));
+        apiMessages[apiMessages.length - 1] = {
+          role: 'user',
+          content: `${
+            cleanNoTag || 'Analisa o arquivo anexado.'
+          }\n\n--- CONTEÚDO DO ARQUIVO ---\n${shorter}\n[conteúdo cortado pela metade por causa do limite de tokens]`,
+        };
+        completion = await runCompletion();
+      } else {
+        throw e;
+      }
+    }
 
     const reply =
       completion.choices[0]?.message?.content?.trim() ||
@@ -1683,8 +1705,13 @@ ${live.text}
     });
   } catch (err: unknown) {
     console.error('Erro na rota /api/chat:', err);
+    const errStatus = (err as { status?: number })?.status;
     const detail =
-      err instanceof Error ? err.message : 'Erro interno no servidor.';
+      errStatus === 413 || errStatus === 429
+        ? 'Limite de uso por minuto da Groq atingido. Espere cerca de 1 minuto e tente de novo (ou troque o modelo / faça upgrade na Groq).'
+        : err instanceof Error
+          ? err.message
+          : 'Erro interno no servidor.';
     return NextResponse.json(
       {
         error: detail,
