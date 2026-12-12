@@ -204,6 +204,7 @@ function buildTopicTitle(userMsg: string, assistantReply: string): string {
     'qual', 'como', 'um', 'uma', 'o', 'a', 'os', 'as', 'em', 'no', 'na',
     'eu', 'voce', 'você', 'esse', 'essa', 'envie', 'mande', 'quero', 'pode',
     'fazer', 'gere', 'gerar', 'crie', 'coloque', 'lado', 'foto', 'imagem',
+    'pdf', 'arquivo', 'baixar',
   ]);
   const words = `${userMsg} ${assistantReply}`
     .replace(/\[[^\]]*\]/g, ' ')
@@ -233,6 +234,51 @@ function parseDataUrl(
   } catch {
     return null;
   }
+}
+
+const FALLBACK_GROQ_MODELS = [
+  'qwen/qwen3-32b',
+  'llama-3.3-70b-versatile',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+];
+
+let groqModelCache: { ids: string[]; at: number } | null = null;
+async function getGroqModelIds(): Promise<string[]> {
+  if (groqModelCache && Date.now() - groqModelCache.at < 5 * 60_000) {
+    return groqModelCache.ids;
+  }
+  try {
+    const res = await groq.models.list();
+    const ids = (res.data || []).map((m) => m.id).filter(Boolean);
+    if (ids.length) {
+      groqModelCache = { ids, at: Date.now() };
+      return ids;
+    }
+  } catch {}
+  return FALLBACK_GROQ_MODELS;
+}
+
+async function resolveGroqModel(
+  requestedModel: string | undefined,
+  availableIds: string[],
+  preferVision = false
+): Promise<string> {
+  if (preferVision) {
+    return (
+      availableIds.find((id) => id.includes('llama-4-scout')) ||
+      availableIds.find((id) => id.includes('vision')) ||
+      'meta-llama/llama-4-scout-17b-16e-instruct'
+    );
+  }
+  if (requestedModel && availableIds.includes(requestedModel)) {
+    return requestedModel;
+  }
+  return (
+    availableIds.find((id) => id.includes('qwen3-32b')) ||
+    availableIds.find((id) => id.includes('llama-3.3-70b')) ||
+    availableIds[0] ||
+    'llama-3.3-70b-versatile'
+  );
 }
 
 /* ---------------- GERADOR NATIVO DE PDF VÁLIDO ---------------- */
@@ -285,7 +331,11 @@ function wrapTextLines(text: string, maxChars = 84): string[] {
 }
 
 function buildValidPdfBuffer(title: string, bodyText: string): Buffer {
-  const lines = wrapTextLines(bodyText, 84);
+  const cleanBody = bodyText
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/[*#`]/g, '')
+    .trim();
+  const lines = wrapTextLines(cleanBody || 'Documento gerado pelo NemoAI', 84);
   const linesPerPage = 44;
   const pages: string[][] = [];
   for (let i = 0; i < lines.length; i += linesPerPage) {
@@ -313,7 +363,9 @@ function buildValidPdfBuffer(title: string, bodyText: string): Buffer {
     const ops: string[] = ['BT'];
     let y = 785;
     if (p === 0 && title.trim()) {
-      ops.push(`/F2 15 Tf 50 ${y} Td <${toWinAnsiHex(title.trim().slice(0, 75))}> Tj`);
+      ops.push(
+        `/F2 15 Tf 50 ${y} Td <${toWinAnsiHex(title.trim().slice(0, 75))}> Tj`
+      );
       y -= 28;
     }
     ops.push(`/F1 11 Tf 50 ${y} Td 15 TL`);
@@ -722,15 +774,19 @@ const FILE_REQUEST_REGEX =
   /\b(pdf|arquivo|documento\s+para\s+baixar|baixar\s+em|em\s+pdf|gera\s+um\s+pdf|cria\s+um\s+pdf|envia\s+em\s+pdf|manda\s+em\s+pdf|planilha|csv|txt|json|markdown|\.pdf|\.csv|\.txt|\.json|\.md)\b/i;
 
 export async function POST(req: NextRequest) {
+  let currentConvId: string | null = null;
+  let sb: SupabaseClient | null = null;
+
   try {
-    const body = await req.json();
+    const body = await req.json().catch(() => ({}));
     const rawMessage = typeof body?.message === 'string' ? body.message : '';
     const conversationId =
       typeof body?.conversationId === 'string' ? body.conversationId : undefined;
     const userId = typeof body?.userId === 'string' ? body.userId : undefined;
     const userEmail =
       typeof body?.userEmail === 'string' ? body.userEmail : undefined;
-    const model = typeof body?.model === 'string' ? body.model : undefined;
+    const requestedModel =
+      typeof body?.model === 'string' ? body.model : undefined;
     const mode = typeof body?.mode === 'string' ? body.mode : undefined;
     const generateImage = Boolean(body?.generateImage);
     const incomingImage: string | null =
@@ -754,54 +810,70 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Mensagem vazia.' }, { status: 400 });
     }
 
-    const sb = db();
-    let currentConvId: string | null = isUuid(conversationId)
-      ? conversationId!
-      : null;
+    sb = db();
+    currentConvId = isUuid(conversationId) ? conversationId! : null;
 
     if (!currentConvId && isUuid(userId) && sb) {
-      const { data } = await sb
-        .from('conversations')
-        .insert({
-          user_id: userId,
-          title: buildTopicTitle(cleanNoTag, ''),
-        })
-        .select('id')
-        .single();
-      if (data?.id) currentConvId = String(data.id);
+      try {
+        const { data } = await sb
+          .from('conversations')
+          .insert({
+            user_id: userId,
+            title: buildTopicTitle(cleanNoTag, ''),
+          })
+          .select('id')
+          .single();
+        if (data?.id) currentConvId = String(data.id);
+      } catch {}
     }
 
-    const textModel = 'llama-3.3-70b-versatile';
-    const visionModel = 'meta-llama/llama-4-scout-17b-16e-instruct';
+    const availableIds = await getGroqModelIds();
+    const textModel = await resolveGroqModel(
+      requestedModel,
+      availableIds,
+      false
+    );
+    const visionModel = await resolveGroqModel(
+      undefined,
+      availableIds,
+      true
+    );
 
     /* ---------------- 1. EXPORTAR PDF / ARQUIVO PARA DOWNLOAD ---------------- */
     if (!incomingImage && FILE_REQUEST_REGEX.test(cleanNoTag)) {
       const live = await searchRealWeb(cleanNoTag, false);
-      const genRes = await groq.chat.completions.create({
-        model: textModel,
-        messages: [
-          {
-            role: 'system',
-            content: `Você gera o conteúdo completo e bem estruturado de documentos solicitados pelo usuário em português do Brasil. Use os dados reais abaixo quando pertinente:\n${live.text}\nNão use markdown pesado com asteriscos duplos; escreva limpo, com títulos e parágrafos claros.`,
-          },
-          { role: 'user', content: cleanNoTag },
-        ],
-        temperature: 0.3,
-        max_tokens: 2048,
-      });
+      let docText = `Conteúdo sobre: ${cleanNoTag}`;
 
-      const docText =
-        genRes.choices[0]?.message?.content?.trim() ||
-        'Conteúdo gerado pelo NemoAI.';
+      try {
+        const genRes = await groq.chat.completions.create({
+          model: textModel,
+          messages: [
+            {
+              role: 'system',
+              content: `Você gera o conteúdo estruturado e direto de documentos solicitados pelo usuário em português do Brasil. Use os dados abaixo quando relevante:\n${live.text}\nEscreva em texto puro organizado com títulos e linhas curtas, sem tags <think> e sem excesso de markdown.`,
+            },
+            { role: 'user', content: cleanNoTag },
+          ],
+          temperature: 0.3,
+          max_tokens: 1200,
+        });
+        const generated = genRes.choices[0]?.message?.content?.trim();
+        if (generated) docText = generated;
+      } catch (err) {
+        console.error('Erro ao redigir conteúdo do arquivo:', err);
+      }
+
       const wantsCsv = /\b(csv|planilha|\.csv)\b/i.test(cleanNoTag);
       const wantsJson = /\b(json|\.json)\b/i.test(cleanNoTag);
       const wantsTxt = /\b(txt|\.txt)\b/i.test(cleanNoTag);
       const wantsMd = /\b(markdown|\.md)\b/i.test(cleanNoTag);
 
-      const slug = buildTopicTitle(cleanNoTag, '')
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '') || 'documento-nemoai';
+      const topicTitle = buildTopicTitle(cleanNoTag, docText);
+      const slug =
+        topicTitle
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '') || 'documento-nemoai';
 
       let fileName = `${slug}.pdf`;
       let fileMimeType = 'application/pdf';
@@ -810,46 +882,61 @@ export async function POST(req: NextRequest) {
       if (wantsCsv) {
         fileName = `${slug}.csv`;
         fileMimeType = 'text/csv;charset=utf-8';
-        fileDataUrl = `data:${fileMimeType};base64,${Buffer.from(docText, 'utf8').toString('base64')}`;
+        fileDataUrl = `data:${fileMimeType};base64,${Buffer.from(
+          docText,
+          'utf8'
+        ).toString('base64')}`;
       } else if (wantsJson) {
         fileName = `${slug}.json`;
         fileMimeType = 'application/json;charset=utf-8';
         const jsonPayload = JSON.stringify(
-          { titulo: buildTopicTitle(cleanNoTag, ''), conteudo: docText },
+          { titulo: topicTitle, conteudo: docText },
           null,
           2
         );
-        fileDataUrl = `data:${fileMimeType};base64,${Buffer.from(jsonPayload, 'utf8').toString('base64')}`;
+        fileDataUrl = `data:${fileMimeType};base64,${Buffer.from(
+          jsonPayload,
+          'utf8'
+        ).toString('base64')}`;
       } else if (wantsTxt) {
         fileName = `${slug}.txt`;
         fileMimeType = 'text/plain;charset=utf-8';
-        fileDataUrl = `data:${fileMimeType};base64,${Buffer.from(docText, 'utf8').toString('base64')}`;
+        fileDataUrl = `data:${fileMimeType};base64,${Buffer.from(
+          docText,
+          'utf8'
+        ).toString('base64')}`;
       } else if (wantsMd) {
         fileName = `${slug}.md`;
         fileMimeType = 'text/markdown;charset=utf-8';
-        fileDataUrl = `data:${fileMimeType};base64,${Buffer.from(docText, 'utf8').toString('base64')}`;
+        fileDataUrl = `data:${fileMimeType};base64,${Buffer.from(
+          docText,
+          'utf8'
+        ).toString('base64')}`;
       } else {
-        const pdfBuf = buildValidPdfBuffer(
-          buildTopicTitle(cleanNoTag, ''),
-          docText
-        );
+        const pdfBuf = buildValidPdfBuffer(topicTitle, docText);
         fileDataUrl = `data:application/pdf;base64,${pdfBuf.toString('base64')}`;
       }
 
-      const reply = `Arquivo pronto (${fileName}). Clique abaixo para baixar:\n\n[Baixar ${fileName}](${fileDataUrl})`;
+      const reply = `Arquivo pronto (${fileName}). Clique para baixar:\n\n[Baixar ${fileName}](${fileDataUrl})`;
 
       if (currentConvId && sb) {
-        await sb.from('messages').insert({
-          conversation_id: currentConvId,
-          role: 'assistant',
-          content: `Arquivo gerado: ${fileName}`,
-          model: textModel,
-        });
+        try {
+          await sb.from('messages').insert({
+            conversation_id: currentConvId,
+            role: 'assistant',
+            content: `Arquivo gerado: ${fileName}`,
+            model: textModel,
+          });
+          await sb
+            .from('conversations')
+            .update({ title: topicTitle })
+            .eq('id', currentConvId);
+        } catch {}
       }
 
       return NextResponse.json({
         reply,
-        topicTitle: buildTopicTitle(cleanNoTag, ''),
+        topicTitle,
         fileUrl: fileDataUrl,
         downloadUrl: fileDataUrl,
         fileName,
@@ -868,23 +955,72 @@ export async function POST(req: NextRequest) {
         generateImage || mode === 'Imagem' || IMAGE_WORD.test(cleanNoTag);
       const live = await searchRealWeb(cleanNoTag, wantsPhotoToo);
 
-      const ansRes = await groq.chat.completions.create({
-        model: textModel,
-        messages: [
-          {
-            role: 'system',
-            content: `Você é o NemoAI. Responda de forma direta em português do Brasil usando APENAS os fatos reais encontrados na busca abaixo. Nunca invente jogadores ou dados. Cite os links reais das fontes:\n\n${live.text}`,
-          },
-          { role: 'user', content: cleanNoTag },
-        ],
-        temperature: 0.2,
-        max_tokens: 1500,
-      });
+      let replyText = 'Não encontrei dados atualizados agora.';
+      try {
+        const ansRes = await groq.chat.completions.create({
+          model: textModel,
+          messages: [
+            {
+              role: 'system',
+              content: `Você é o NemoAI. Responda de forma direta em português do Brasil usando os dados encontrados na busca abaixo. Cite os links reais das fontes:\n\n${live.text}`,
+            },
+            { role: 'user', content: cleanNoTag },
+          ],
+          temperature: 0.2,
+          max_tokens: 1500,
+        });
+        const generated = ansRes.choices[0]?.message?.content?.trim();
+        if (generated) replyText = generated;
+      } catch (err) {
+        console.error('Erro na resposta de elenco/entidade real:', err);
+      }
 
-      const replyText =
-        ansRes.choices[0]?.message?.content?.trim() ||
-        'Não encontrei dados atualizados agora.';
-      const realImageUrl = wantsPhotoToo ? live.images[0] : undefined;
+      let realImageUrl: string | undefined = wantsPhotoToo
+        ? live.images[0]
+        : undefined;
+
+      if (wantsPhotoToo && !realImageUrl) {
+        const quota = await checkAndConsumeQuota(
+          req,
+          sb,
+          userId,
+          userEmail,
+          'image'
+        );
+        if (quota.allowed) {
+          const cf = await generateCloudflareFluxImage(
+            `sports poster design, ${cleanNoTag}, dramatic stadium lighting, crisp typography layout, high detail`
+          );
+          if (cf.dataUrl) {
+            realImageUrl = cf.dataUrl;
+          } else {
+            const oa = await generateOpenAiImage(
+              `sports poster design, ${cleanNoTag}, dramatic stadium lighting, crisp layout`,
+              null
+            );
+            if (oa.dataUrl) realImageUrl = oa.dataUrl;
+          }
+          if (!isUnlimitedUser(userEmail) && realImageUrl) {
+            const res = NextResponse.json({
+              reply: replyText,
+              topicTitle: buildTopicTitle(cleanNoTag, replyText),
+              imageUrl: realImageUrl,
+              downloadUrl: realImageUrl,
+              usedSearch: live.usedSearch,
+              sources: live.sources,
+              conversationId: currentConvId,
+              modelUsed: realImageUrl ? 'image-fallback' : 'tavily-real-search',
+            });
+            writeCookieQuota(
+              res,
+              quota.today,
+              quota.nextImagesToday,
+              quota.nextVideosToday
+            );
+            return res;
+          }
+        }
+      }
 
       return NextResponse.json({
         reply: replyText,
@@ -902,7 +1038,8 @@ export async function POST(req: NextRequest) {
     /* ---------------- 3. VÍDEO ---------------- */
     if (
       !incomingImage &&
-      (mode === 'Vídeo' || /\b(v[ií]deo|clipe|anima[çc][ãa]o)\b/i.test(cleanNoTag))
+      (mode === 'Vídeo' ||
+        /\b(v[ií]deo|clipe|anima[çc][ãa]o)\b/i.test(cleanNoTag))
     ) {
       const quota = await checkAndConsumeQuota(
         req,
@@ -982,7 +1119,6 @@ export async function POST(req: NextRequest) {
       const nsfwNeeded = ADULT_REGEX.test(cleanNoTag);
       const parsedImage = incomingImage ? parseDataUrl(incomingImage) : null;
 
-      // Traduz o comando preservando a fidelidade à foto original anexada
       let promptEn = cleanNoTag;
       try {
         const tr = await groq.chat.completions.create({
@@ -1008,7 +1144,6 @@ export async function POST(req: NextRequest) {
       let lastError: string | undefined;
 
       if (parsedImage && !nsfwNeeded) {
-        // 1º: OpenAI /images/edits recebe a imagem real em multipart e preserva a identidade
         const oaEdit = await generateOpenAiImage(promptEn, parsedImage);
         providerUsed = oaEdit.modelUsed;
         if (oaEdit.dataUrl) {
@@ -1017,7 +1152,6 @@ export async function POST(req: NextRequest) {
           lastError = oaEdit.error;
         }
 
-        // 2º: Fallback AI Horde img2img
         if (!finalImageUrl) {
           const hordeEdit = await generateAiHordeImage(promptEn, {
             nsfw: false,
@@ -1101,9 +1235,7 @@ export async function POST(req: NextRequest) {
       .slice(-10);
 
     const live = await searchRealWeb(cleanNoTag, false);
-    const selectedChatModel = incomingImage
-      ? visionModel
-      : model || 'llama-3.3-70b-versatile';
+    const selectedChatModel = incomingImage ? visionModel : textModel;
 
     const apiMessages: ChatMessageItem[] = [
       {
@@ -1117,7 +1249,10 @@ export async function POST(req: NextRequest) {
       apiMessages.push({
         role: 'user',
         content: [
-          { type: 'text', text: cleanNoTag || 'Descreva essa foto em detalhes.' },
+          {
+            type: 'text',
+            text: cleanNoTag || 'Descreva essa foto em detalhes.',
+          },
           { type: 'image_url', image_url: { url: incomingImage } },
         ],
       });
@@ -1136,6 +1271,17 @@ export async function POST(req: NextRequest) {
       completion.choices[0]?.message?.content?.trim() ||
       'Não saiu resposta agora.';
 
+    if (currentConvId && sb) {
+      try {
+        await sb.from('messages').insert({
+          conversation_id: currentConvId,
+          role: 'assistant',
+          content: reply,
+          model: selectedChatModel,
+        });
+      } catch {}
+    }
+
     return NextResponse.json({
       reply,
       topicTitle: buildTopicTitle(cleanNoTag, reply),
@@ -1146,8 +1292,14 @@ export async function POST(req: NextRequest) {
     });
   } catch (err: unknown) {
     console.error('Erro na rota /api/chat:', err);
+    const detail =
+      err instanceof Error ? err.message : 'Erro interno no servidor.';
     return NextResponse.json(
-      { error: 'Erro interno no servidor.' },
+      {
+        error: detail,
+        reply: `Deu erro no servidor: ${detail}`,
+        conversationId: currentConvId,
+      },
       { status: 500 }
     );
   }
