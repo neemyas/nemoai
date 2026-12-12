@@ -4,7 +4,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { buildZipDigest } from '@/lib/zip-digest';
-import YouTubePiPPlayer from '@/components/YouTubePiPPlayer';
 import {
   Plus,
   MessageSquare,
@@ -33,6 +32,9 @@ import {
   Copy,
   FileText,
   PlaySquare,
+  ExternalLink,
+  Minimize2,
+  Maximize2,
 } from 'lucide-react';
 import { PLANS, PlanId } from '@/lib/plans';
 
@@ -648,6 +650,71 @@ function FormattedAssistantText({ text }: { text: string }) {
         ) : seg.content.trim() ? (
           <FormattedPlainText key={i} text={seg.content} />
         ) : null
+      )}
+    </div>
+  );
+}
+
+function YouTubePiPPlayer({
+  videoId,
+  url,
+  title = 'Reprodutor de vídeo',
+  onClose,
+}: {
+  videoId: string;
+  url: string;
+  title?: string;
+  onClose: () => void;
+}) {
+  const [minimized, setMinimized] = useState(false);
+
+  return (
+    <div className="fixed bottom-20 right-3 sm:bottom-6 sm:right-6 z-40 w-72 sm:w-80 rounded-2xl border border-zinc-700 bg-zinc-900 shadow-2xl overflow-hidden">
+      <div className="flex items-center justify-between gap-2 bg-zinc-800 px-3 py-2 text-xs text-zinc-200">
+        <span className="truncate font-medium">{title}</span>
+        <div className="flex items-center gap-1 shrink-0">
+          <a
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Abrir no YouTube"
+            className="p-1 rounded hover:bg-zinc-700 text-zinc-300 transition"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+          <button
+            type="button"
+            onClick={() => setMinimized((m) => !m)}
+            title={minimized ? 'Expandir' : 'Minimizar'}
+            className="p-1 rounded hover:bg-zinc-700 text-zinc-300 transition"
+          >
+            {minimized ? (
+              <Maximize2 className="w-3.5 h-3.5" />
+            ) : (
+              <Minimize2 className="w-3.5 h-3.5" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            title="Fechar player"
+            className="p-1 rounded hover:bg-zinc-700 text-zinc-300 transition"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {!minimized && (
+        <div className="aspect-video w-full bg-black">
+          <iframe
+            src={`https://www.youtube.com/embed/${encodeURIComponent(videoId)}`}
+            title={title}
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            allowFullScreen
+            className="w-full h-full border-0"
+          />
+        </div>
       )}
     </div>
   );
