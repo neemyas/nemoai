@@ -21,6 +21,12 @@ interface RawClientMessage {
   content?: unknown;
 }
 
+interface YouTubeMatch {
+  videoId: string;
+  url: string;
+  title: string;
+}
+
 export const maxDuration = 60;
 
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY || '' });
@@ -311,6 +317,75 @@ function isCandidateImageUrl(url: string): boolean {
   }
 }
 
+/* ---------------- YOUTUBE MELHORES MOMENTOS ---------------- */
+function extractYouTubeId(url: string): string | null {
+  try {
+    const u = new URL(url);
+    if (/youtu\.be$/i.test(u.hostname)) {
+      const id = u.pathname.replace(/^\/+/, '').split('/')[0];
+      return /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : null;
+    }
+    if (/(?:www\.|m\.)?youtube\.com$/i.test(u.hostname)) {
+      const v = u.searchParams.get('v');
+      if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
+      const shortsMatch = /^\/(?:shorts|embed|live)\/([a-zA-Z0-9_-]{11})/.exec(
+        u.pathname
+      );
+      if (shortsMatch?.[1]) return shortsMatch[1];
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function searchYouTubeHighlights(
+  matchQuery: string
+): Promise<YouTubeMatch | null> {
+  const tavilyKey = process.env.TAVILY_API_KEY?.trim();
+  if (!tavilyKey) return null;
+
+  try {
+    const resp = await fetch('https://api.tavily.com/search', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${tavilyKey}`,
+      },
+      signal: AbortSignal.timeout(12_000),
+      body: JSON.stringify({
+        api_key: tavilyKey,
+        query: `${matchQuery} melhores momentos gols youtube`,
+        max_results: 6,
+        search_depth: 'basic',
+        include_domains: ['youtube.com', 'youtu.be', 'm.youtube.com'],
+      }),
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    const results: Array<{ title?: string; url?: string }> = Array.isArray(
+      data?.results
+    )
+      ? data.results
+      : [];
+
+    for (const r of results) {
+      if (!r.url) continue;
+      const vid = extractYouTubeId(r.url);
+      if (vid) {
+        return {
+          videoId: vid,
+          url: `https://www.youtube.com/watch?v=${vid}`,
+          title: (r.title || 'Melhores momentos do jogo').trim(),
+        };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 const FALLBACK_GROQ_MODELS = [
   'llama-3.3-70b-versatile',
   'qwen/qwen3-32b',
@@ -488,6 +563,9 @@ const FACTUAL_SPORTS_REGEX =
 
 const LIVE_SCORE_OR_NEWS_REGEX =
   /\b(placar\w*|resultado\w*|jogo\w*|partida\w*|hoje|ontem|amanh[ãa]|ao\s+vivo|campeonato\w*|brasileir[ãa]o|libertadores|copa\s+do\s+brasil|champions|paulist[ãa]o|carioca|rodada\w*|quem\s+ganhou|quanto\s+ficou|quando\s+ficou|gol\w*|tabela|classifica[çc][ãa]o|not[íi]cia\w*|previs[ãa]o\s+do\s+tempo|clima|cota[çc][ãa]o|d[óo]lar)\b/i;
+
+const FOOTBALL_MATCH_REGEX =
+  /\b(placar\w*|resultado\w*|jogo\w*|partida\w*|quem\s+ganhou|quanto\s+ficou|quando\s+ficou|gol\w*|campeonato\w*|brasileir[ãa]o|libertadores|copa\s+do\s+brasil|champions|paulist[ãa]o|carioca|rodada\w*|futebol|palmeiras|corinthians|flamengo|s[ãa]o\s+paulo|santos|vasco|botafogo|fluminense|gr[êe]mio|internacional|cruzeiro|atl[ée]tico|bahia|fortaleza)\b/i;
 
 interface ImageIntentPlan {
   action: 'real_photo' | 'ai_generate';
@@ -1145,6 +1223,9 @@ export async function POST(req: NextRequest) {
       (LIVE_SCORE_OR_NEWS_REGEX.test(cleanNoTag) ||
         FACTUAL_SPORTS_REGEX.test(cleanNoTag));
 
+    const isFootballQuery =
+      !incomingImage && !hasFile && FOOTBALL_MATCH_REGEX.test(cleanNoTag);
+
     const codeMode =
       !isLiveSportsOrNews &&
       (mode === 'Código' || CODE_REQUEST_REGEX.test(rawMessage));
@@ -1716,6 +1797,10 @@ ${live.text}
       });
     }
 
+    const ytHighlights = isFootballQuery
+      ? await searchYouTubeHighlights(cleanNoTag)
+      : null;
+
     const selectedChatModel = incomingImage
       ? visionModel
       : isLiveSportsOrNews && availableIds.includes('llama-3.3-70b-versatile')
@@ -1809,10 +1894,14 @@ ${live.text}
       stripThink(completion.choices[0]?.message?.content || '') ||
       'Não saiu resposta agora.';
 
+    if (ytHighlights) {
+      reply += `\n\n**Melhores momentos no YouTube:** [${ytHighlights.title}](${ytHighlights.url})`;
+    }
+
     if (
       isLiveSportsOrNews &&
       live.sources.length > 0 &&
-      !/https?:\/\//i.test(reply)
+      !/https?:\/\//i.test(reply.replace(ytHighlights?.url || '', ''))
     ) {
       reply += `\n\nFontes:\n${live.sources
         .slice(0, 3)
@@ -1874,6 +1963,13 @@ ${live.text}
       modelUsed: selectedChatModel,
       usedSearch: live.usedSearch,
       sources: live.sources,
+      ...(ytHighlights
+        ? {
+            youtubeVideoId: ytHighlights.videoId,
+            youtubeUrl: ytHighlights.url,
+            youtubeTitle: ytHighlights.title,
+          }
+        : {}),
     });
   } catch (err: unknown) {
     console.error('Erro na rota /api/chat:', err);
