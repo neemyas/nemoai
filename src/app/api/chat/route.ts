@@ -583,17 +583,19 @@ async function resolveFirstWorkingImageUrl(
   return undefined;
 }
 
-async function searchRealWeb(
-  query: string,
-  includeImages = false,
-  options?: { topic?: 'general' | 'news'; days?: number }
-): Promise<{
+interface SearchWebResult {
   text: string;
   usedSearch: boolean;
   sources: { title: string; url: string }[];
   images: string[];
   searchError?: string;
-}> {
+}
+
+async function searchRealWeb(
+  query: string,
+  includeImages = false,
+  options?: { topic?: 'general' | 'news'; days?: number }
+): Promise<SearchWebResult> {
   const nowStr = new Date().toLocaleString('pt-BR', {
     timeZone: 'America/Sao_Paulo',
     dateStyle: 'full',
@@ -1143,8 +1145,6 @@ export async function POST(req: NextRequest) {
       (LIVE_SCORE_OR_NEWS_REGEX.test(cleanNoTag) ||
         FACTUAL_SPORTS_REGEX.test(cleanNoTag));
 
-    // Se a pergunta é sobre placar/jogo/notícia ao vivo, NÃO ativa modo código
-    // mesmo que o botão ">_ Código" esteja aceso no frontend.
     const codeMode =
       !isLiveSportsOrNews &&
       (mode === 'Código' || CODE_REQUEST_REGEX.test(rawMessage));
@@ -1683,7 +1683,7 @@ ${live.text}
       ? `${cleanNoTag} placar resultado ao vivo ${todayFull}`
       : cleanNoTag;
 
-    const live =
+    const live: SearchWebResult =
       incomingImage || hasFile || codeMode
         ? {
             text: `Data e hora atual (Brasília): ${new Date().toLocaleString(
@@ -1695,7 +1695,9 @@ ${live.text}
               }
             )}.`,
             usedSearch: false,
-            sources: [] as { title: string; url: string }[],
+            sources: [],
+            images: [],
+            searchError: undefined,
           }
         : await searchRealWeb(
             searchQuery,
@@ -1703,7 +1705,6 @@ ${live.text}
             isLiveSportsOrNews ? { topic: 'news', days: 3 } : undefined
           );
 
-    // Se a busca ao vivo falhou por erro técnico do Tavily, avisa claramente em vez de fingir falta de acesso
     if (isLiveSportsOrNews && live.searchError) {
       return NextResponse.json({
         reply: `Não consegui consultar os placares ao vivo agora porque a busca na web retornou erro (${live.searchError}). Verifique a variável TAVILY_API_KEY na Vercel.`,
@@ -1715,7 +1716,6 @@ ${live.text}
       });
     }
 
-    // Para busca ao vivo, força Llama 3.3 70B pois o Qwen3 ignora o contexto da web
     const selectedChatModel = incomingImage
       ? visionModel
       : isLiveSportsOrNews && availableIds.includes('llama-3.3-70b-versatile')
