@@ -233,11 +233,23 @@ const CODE_CONSTANTS = new Set([
 
 function commentPattern(lang: string): string {
   const l = lang.toLowerCase();
-  if (['python', 'py', 'bash', 'sh', 'shell', 'zsh', 'yaml', 'yml', 'toml', 'ruby', 'rb', 'env', 'dockerfile', 'makefile'].includes(l))
+  if (
+    [
+      'python', 'py', 'bash', 'sh', 'shell', 'zsh', 'yaml', 'yml', 'toml',
+      'ruby', 'rb', 'env', 'dockerfile', 'makefile',
+    ].includes(l)
+  ) {
     return '#[^\\n]*';
-  if (['sql', 'psql', 'postgres', 'pgsql'].includes(l)) return '--[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/';
-  if (['html', 'xml', 'svg', 'vue'].includes(l)) return '<!--[\\s\\S]*?-->';
-  if (l === 'css' || l === 'scss') return '\\/\\*[\\s\\S]*?\\*\\/';
+  }
+  if (['sql', 'psql', 'postgres', 'pgsql'].includes(l)) {
+    return '--[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/';
+  }
+  if (['html', 'xml', 'svg', 'vue'].includes(l)) {
+    return '<!--[\\s\\S]*?-->';
+  }
+  if (l === 'css' || l === 'scss') {
+    return '\\/\\*[\\s\\S]*?\\*\\/';
+  }
   return '\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/';
 }
 
@@ -250,7 +262,7 @@ function tokenizeCode(
   const isJson = l === 'json' || l === 'jsonc';
   const re = new RegExp(
     `(${commentPattern(lang)})|` +
-      `("(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'|` + "`(?:\\\\.|[^`\\\\])*`)|" +
+      `("(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'|\`(?:\\\\.|[^\`\\\\])*\`)|` +
       `(\\b\\d[\\d_]*(?:\\.\\d+)?(?:e[+-]?\\d+)?\\b)|` +
       `([A-Za-z_$][\\w$]*)|` +
       `([\\s\\S])`,
@@ -268,18 +280,26 @@ function tokenizeCode(
   while ((m = re.exec(code))) {
     if (m[1]) push(m[1], 'comment');
     else if (m[2]) {
-      const isKey = isJson && /^\s*:/.test(code.slice(re.lastIndex, re.lastIndex + 8));
+      const isKey =
+        isJson && /^\s*:/.test(code.slice(re.lastIndex, re.lastIndex + 8));
       push(m[2], isKey ? 'func' : 'string');
     } else if (m[3]) push(m[3], 'number');
     else if (m[4]) {
       const word = m[4];
       const next = code.slice(re.lastIndex, re.lastIndex + 40);
       if (CODE_CONSTANTS.has(word)) push(word, 'number');
-      else if (isSql ? SQL_KEYWORDS.has(word.toLowerCase()) : CODE_KEYWORDS.has(word))
+      else if (
+        isSql
+          ? SQL_KEYWORDS.has(word.toLowerCase())
+          : CODE_KEYWORDS.has(word)
+      ) {
         push(word, 'keyword');
-      else if (/^\s*\(/.test(next) || /^[A-Z][A-Za-z0-9]*$/.test(word) && !/^[A-Z0-9_]+$/.test(word))
+      } else if (
+        /^\s*\(/.test(next) ||
+        (/^[A-Z][A-Za-z0-9]*$/.test(word) && !/^[A-Z0-9_]+$/.test(word))
+      ) {
         push(word, 'func');
-      else push(word, 'plain');
+      } else push(word, 'plain');
     } else push(m[5], 'plain');
     if (m[0].length === 0) re.lastIndex++;
   }
