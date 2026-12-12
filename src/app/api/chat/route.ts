@@ -1106,7 +1106,6 @@ export async function POST(req: NextRequest) {
         reply,
         topicTitle: 'Criador do NemoAI',
         imageUrl: photoUrl,
-        downloadUrl: photoUrl,
         conversationId: currentConvId,
         modelUsed: 'nemoai-criador',
       });
