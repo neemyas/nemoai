@@ -9,9 +9,9 @@ import JSZip from 'jszip';
 export const MAX_ZIP_BYTES = 30 * 1024 * 1024; // 30 MB
 const MAX_ENTRIES = 5000;
 const MAX_FILE_READ_BYTES = 300 * 1024; // não descompacta arquivo maior que isso
-const MAX_CHARS_PER_FILE = 4000;
-const MAX_TOTAL_CHARS = 18000; // cabe no limite de tokens/min do Groq
-const MAX_TREE_LINES = 250;
+const MAX_CHARS_PER_FILE = 1800;
+const MAX_TOTAL_CHARS = 7000; // plano grátis da Groq: ~7000 tokens/min por modelo
+const MAX_TREE_LINES = 70;
 
 const IGNORED_PATH =
   /(^|\/)(node_modules|\.git|\.next|\.nuxt|\.svelte-kit|dist|build|out|coverage|__pycache__|\.venv|venv|\.idea|\.vscode|target|vendor|__MACOSX)(\/|$)/i;
@@ -173,4 +173,3 @@ export async function buildZipDigest(file: File): Promise<ZipDigest> {
     skippedSecrets,
   };
 }
-
