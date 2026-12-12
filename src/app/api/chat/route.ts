@@ -241,7 +241,7 @@ function isCandidateImageUrl(url: string): boolean {
     const u = new URL(url);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
     if (
-      /pinterest\.|instagram\.|tiktok\.|facebook\.|x\.com|twitter\.|youtube\.|youtu\.be/i.test(
+      /pinterest\.|instagram\.|tiktok\.|facebook\.|x\.com|twitter\.|youtube\.|youtu\.be|istockphoto\.|shutterstock\.|gettyimages\.|alamy\.|dreamstime\.|123rf\.|depositphotos\./i.test(
         u.hostname
       )
     ) {
@@ -427,20 +427,70 @@ function buildValidPdfBuffer(title: string, bodyText: string): Buffer {
   return Buffer.from(pdf, 'ascii');
 }
 
-/* ---------------- BUSCA REAL (FAMOSOS / ELENCO / FOTOS ORIGINAIS) ---------------- */
-const REAL_MEDIA_OR_FACT_REGEX =
-  /\b(elenco|escala[çc][ãa]o|time\s+real|time\s+atual|time\s+oficial|jogadores\s+reais|foto\s+real|foto\s+original|fotos\s+reais|fotos\s+originais|imagem\s+real|imagem\s+original|oficial\s+d[eo]|plantel|entrada\s+em\s+campo|foto\s+de\s+t[íi]tulo|cantor\w*|famos\w*|artista|atriz|ator|jogador\w*|anitta|neymar|messi|cristiano)\b/i;
+/* ---------------- CLASSIFICAÇÃO DE INTENÇÃO DE FOTO REAL vs IA ---------------- */
+const FACTUAL_SPORTS_REGEX =
+  /\b(elenco|escala[çc][ãa]o|time\s+real|time\s+atual|time\s+oficial|jogadores\s+reais|plantel|entrada\s+em\s+campo|foto\s+de\s+t[íi]tulo)\b/i;
 
-function cleanPhotoSearchQuery(raw: string): string {
-  return (
-    raw
-      .replace(
-        /\b(me\s+envie|envie|mande|gera|gerar|gere|cria|criar|crie|faz|fazer|fa[cç]a|quero|preciso|mostra|mostrar|mostre|uma|um|foto|fotos|imagem|imagens|de|da|do|das|dos|cantor\w*|famos\w*|real|original|oficial)\b/gi,
-        ' '
-      )
-      .replace(/\s+/g, ' ')
-      .trim() || raw
-  );
+interface ImageIntentPlan {
+  action: 'real_photo' | 'ai_generate';
+  correctedSubject: string;
+  searchQuery: string;
+  englishPrompt: string;
+}
+
+async function classifyImageRequest(
+  rawRequest: string,
+  model: string
+): Promise<ImageIntentPlan> {
+  try {
+    const res = await groq.chat.completions.create({
+      model,
+      messages: [
+        {
+          role: 'system',
+          content: `Analyze the user's Portuguese image request and return ONLY valid JSON with:
+{
+  "action": "real_photo" | "ai_generate",
+  "correctedSubject": "corrected name/subject in Portuguese (fix typos like 'peé' -> 'Pelé', 'anita' -> 'Anitta')",
+  "searchQuery": "clean query to find an authentic real photo on the web if real_photo",
+  "englishPrompt": "detailed photorealistic English prompt describing the exact person/celebrity facial features, clothing, and scene if ai_generate"
+}
+Rules:
+- Use "real_photo" ONLY when the user wants an actual existing real-world photograph of a person, celebrity, athlete, place, or event WITHOUT an invented/fictional costume, action, or mashup (e.g. "foto da Anitta", "foto do Pelé", "foto do elenco do Corinthians").
+- Use "ai_generate" whenever the user asks for a custom scene, outfit, mashup, pose, or fantasy/fictional situation (e.g. "Pelé com um chapéu de cowboy", "Anitta na lua", "Messi jogando basquete", "crie uma imagem de...").
+Return ONLY the JSON object, no markdown.`,
+        },
+        { role: 'user', content: rawRequest },
+      ],
+      temperature: 0.1,
+      max_tokens: 260,
+    });
+    const raw = res.choices[0]?.message?.content
+      ?.replace(/<think>[\s\S]*?<\/think>/gi, '')
+      .replace(/```json|```/gi, '')
+      .trim();
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (
+        (parsed.action === 'real_photo' || parsed.action === 'ai_generate') &&
+        typeof parsed.englishPrompt === 'string'
+      ) {
+        return {
+          action: parsed.action,
+          correctedSubject: String(parsed.correctedSubject || rawRequest).trim(),
+          searchQuery: String(parsed.searchQuery || rawRequest).trim(),
+          englishPrompt: String(parsed.englishPrompt || rawRequest).trim(),
+        };
+      }
+    }
+  } catch {}
+
+  return {
+    action: 'ai_generate',
+    correctedSubject: rawRequest,
+    searchQuery: rawRequest,
+    englishPrompt: `photorealistic portrait, ${rawRequest}, natural lighting, sharp focus`,
+  };
 }
 
 async function resolveFirstWorkingImageUrl(
@@ -468,7 +518,7 @@ async function resolveFirstWorkingImageUrl(
         continue;
       }
       const buf = Buffer.from(await resp.arrayBuffer());
-      if (buf.length < 2048 || buf.length > 8_000_000) continue;
+      if (buf.length < 3072 || buf.length > 8_000_000) continue;
       return `data:${contentType};base64,${buf.toString('base64')}`;
     } catch {}
   }
@@ -510,6 +560,15 @@ async function searchRealWeb(
         search_depth: 'advanced',
         include_answer: true,
         include_images: includeImages,
+        exclude_domains: [
+          'istockphoto.com',
+          'shutterstock.com',
+          'gettyimages.com',
+          'alamy.com',
+          'dreamstime.com',
+          '123rf.com',
+          'depositphotos.com',
+        ],
       }),
     });
 
@@ -676,7 +735,7 @@ async function generateCloudflareFluxImage(
           'Content-Type': 'application/json',
         },
         signal: AbortSignal.timeout(20_000),
-        body: JSON.stringify({ prompt, steps: 4 }),
+        body: JSON.stringify({ prompt, steps: 6 }),
       }
     );
     const data = await resp.json().catch(() => ({}));
@@ -1046,62 +1105,36 @@ ${live.text}
       });
     }
 
-    /* ---------------- 2. FAMOSOS / ELENCO REAL / FOTO ORIGINAL REAL ---------------- */
-    const wantsPhotoRequest =
-      !incomingImage &&
-      (generateImage ||
-        mode === 'Imagem' ||
-        (IMAGE_WORD.test(cleanNoTag) && IMAGE_VERB.test(cleanNoTag)));
-    const wantsRealEntity =
-      !incomingImage &&
-      (REAL_MEDIA_OR_FACT_REGEX.test(cleanNoTag) || wantsPhotoRequest);
-
-    if (wantsRealEntity) {
-      const wantsPhotoToo = wantsPhotoRequest || IMAGE_WORD.test(cleanNoTag);
-      const photoQuery = cleanPhotoSearchQuery(cleanNoTag);
+    /* ---------------- 2. DADOS REAIS DE ELENCO / ESCALAÇÃO ---------------- */
+    if (!incomingImage && FACTUAL_SPORTS_REGEX.test(cleanNoTag)) {
+      const wantsPhotoToo =
+        generateImage || mode === 'Imagem' || IMAGE_WORD.test(cleanNoTag);
       const live = await searchRealWeb(
-        wantsPhotoToo
-          ? `${photoQuery} foto oficial portrait`
-          : `${cleanNoTag} ${new Date().getFullYear()}`,
+        `${cleanNoTag} ${new Date().getFullYear()}`,
         wantsPhotoToo
       );
 
-      let realImageUrl: string | undefined = wantsPhotoToo
-        ? await resolveFirstWorkingImageUrl(live.images)
-        : undefined;
-
-      let replyText = '';
+      let replyText = 'Não encontrei dados atualizados agora.';
       try {
         const ansRes = await groq.chat.completions.create({
           model: textModel,
           messages: [
             {
               role: 'system',
-              content: wantsPhotoToo && !realImageUrl
-                ? `Você é o NemoAI. O usuário pediu uma foto de "${photoQuery}", mas nenhum arquivo de imagem direto carregou automaticamente do servidor. Responda de forma curta e útil em português do Brasil e liste os links reais encontrados na busca para ele abrir/ver:\n\n${live.text}`
-                : `Você é o NemoAI. Responda de forma direta em português do Brasil usando os dados encontrados na busca abaixo. Cite os links reais das fontes quando relevante:\n\n${live.text}`,
+              content: `Você é o NemoAI. Responda de forma direta em português do Brasil usando os dados encontrados na busca abaixo. Cite os links reais das fontes:\n\n${live.text}`,
             },
             { role: 'user', content: cleanNoTag },
           ],
           temperature: 0.2,
-          max_tokens: 1200,
+          max_tokens: 1500,
         });
         const generated = ansRes.choices[0]?.message?.content?.trim();
         if (generated) replyText = generated;
-      } catch (err) {
-        console.error('Erro na resposta de entidade/foto real:', err);
-      }
+      } catch {}
 
-      if (!replyText) {
-        replyText = realImageUrl
-          ? `Foto real encontrada: ${photoQuery}`
-          : live.sources.length > 0
-            ? `Não consegui carregar a foto direto na tela, mas encontrei estas fontes reais para ${photoQuery}:\n${live.sources
-                .slice(0, 3)
-                .map((s) => `- [${s.title}](${s.url})`)
-                .join('\n')}`
-            : `Não encontrei uma foto real disponível de ${photoQuery} agora.`;
-      }
+      const realImageUrl = wantsPhotoToo
+        ? await resolveFirstWorkingImageUrl(live.images)
+        : undefined;
 
       return NextResponse.json({
         reply: replyText,
@@ -1165,7 +1198,7 @@ ${live.text}
       });
     }
 
-    /* ---------------- 4. EDIÇÃO FIEL DA FOTO ANEXADA E GERAÇÃO DE IMAGEM ---------------- */
+    /* ---------------- 4. IMAGENS (FOTO REAL DE FAMOSO vs CRIAÇÃO/EDIÇÃO IA) ---------------- */
     const wantsPhotoEdit =
       Boolean(incomingImage) &&
       (mode === 'Imagem' ||
@@ -1181,6 +1214,52 @@ ${live.text}
           (IMAGE_WORD.test(cleanNoTag) && IMAGE_VERB.test(cleanNoTag))));
 
     if (wantsImage) {
+      const nsfwNeeded = ADULT_REGEX.test(cleanNoTag);
+      const parsedImage = incomingImage ? parseDataUrl(incomingImage) : null;
+
+      /* 4A. Pedido sem anexo: decidir entre foto real da web ou cena criada por IA */
+      if (!parsedImage && !nsfwNeeded) {
+        const plan = await classifyImageRequest(cleanNoTag, textModel);
+
+        if (plan.action === 'real_photo') {
+          const live = await searchRealWeb(
+            `${plan.searchQuery} foto retrato`,
+            true
+          );
+          const realImageUrl = await resolveFirstWorkingImageUrl(live.images);
+
+          if (realImageUrl) {
+            const reply = `Foto real encontrada: ${plan.correctedSubject}`;
+            return NextResponse.json({
+              reply,
+              topicTitle: buildTopicTitle(plan.correctedSubject, reply),
+              imageUrl: realImageUrl,
+              downloadUrl: realImageUrl,
+              usedSearch: live.usedSearch,
+              sources: live.sources,
+              conversationId: currentConvId,
+              modelUsed: 'tavily-real-photo',
+            });
+          }
+
+          if (live.sources.length > 0) {
+            const reply = `Não consegui carregar o arquivo direto da foto de ${plan.correctedSubject} aqui, mas estas páginas oficiais têm fotos reais:\n${live.sources
+              .slice(0, 4)
+              .map((s) => `- [${s.title}](${s.url})`)
+              .join('\n')}`;
+            return NextResponse.json({
+              reply,
+              topicTitle: buildTopicTitle(plan.correctedSubject, reply),
+              usedSearch: live.usedSearch,
+              sources: live.sources,
+              conversationId: currentConvId,
+              modelUsed: 'tavily-real-photo',
+            });
+          }
+        }
+      }
+
+      /* 4B. Edição de foto anexada ou geração de cena criativa por IA */
       const quota = await checkAndConsumeQuota(
         req,
         sb,
@@ -1197,28 +1276,29 @@ ${live.text}
         });
       }
 
-      const nsfwNeeded = ADULT_REGEX.test(cleanNoTag);
-      const parsedImage = incomingImage ? parseDataUrl(incomingImage) : null;
-
       let promptEn = cleanNoTag;
-      try {
-        const tr = await groq.chat.completions.create({
-          model: textModel,
-          messages: [
-            {
-              role: 'system',
-              content: parsedImage
-                ? 'Translate the user photo edit request into a precise English instruction for image-to-image editing. Explicitly instruct to keep the exact same face, identity, skin tone, hair, and facial features of the person in the input photo, applying only the requested scene, pose, clothing, or companion. Return ONLY the English prompt.'
-                : 'Translate the image request into a clear, realistic English photography prompt. Return ONLY the English prompt.',
-            },
-            { role: 'user', content: cleanNoTag },
-          ],
-          temperature: 0.2,
-          max_tokens: 180,
-        });
-        const t = tr.choices[0]?.message?.content?.trim();
-        if (t) promptEn = t;
-      } catch {}
+      if (parsedImage) {
+        try {
+          const tr = await groq.chat.completions.create({
+            model: textModel,
+            messages: [
+              {
+                role: 'system',
+                content:
+                  'Translate the user photo edit request into a precise English instruction for image-to-image editing. Explicitly instruct to keep the exact same face, identity, skin tone, hair, and facial features of the person in the input photo, applying only the requested scene, pose, clothing, or companion. Return ONLY the English prompt.',
+              },
+              { role: 'user', content: cleanNoTag },
+            ],
+            temperature: 0.2,
+            max_tokens: 180,
+          });
+          const t = tr.choices[0]?.message?.content?.trim();
+          if (t) promptEn = t;
+        } catch {}
+      } else {
+        const plan = await classifyImageRequest(cleanNoTag, textModel);
+        promptEn = plan.englishPrompt;
+      }
 
       let finalImageUrl: string | undefined;
       let providerUsed = 'openai';
@@ -1243,16 +1323,16 @@ ${live.text}
           else if (!lastError) lastError = hordeEdit.error;
         }
       } else if (!parsedImage && !nsfwNeeded) {
-        const cf = await generateCloudflareFluxImage(promptEn);
-        providerUsed = 'cf-flux-1-schnell';
-        if (cf.dataUrl) {
-          finalImageUrl = cf.dataUrl;
+        const oa = await generateOpenAiImage(promptEn, null);
+        providerUsed = oa.modelUsed;
+        if (oa.dataUrl) {
+          finalImageUrl = oa.dataUrl;
         } else {
-          lastError = cf.error;
-          const oa = await generateOpenAiImage(promptEn, null);
-          providerUsed = oa.modelUsed;
-          if (oa.dataUrl) finalImageUrl = oa.dataUrl;
-          else lastError = oa.error || lastError;
+          lastError = oa.error;
+          const cf = await generateCloudflareFluxImage(promptEn);
+          providerUsed = 'cf-flux-1-schnell';
+          if (cf.dataUrl) finalImageUrl = cf.dataUrl;
+          else lastError = cf.error || lastError;
         }
       } else {
         const hordeNsfw = await generateAiHordeImage(promptEn, {
@@ -1266,7 +1346,7 @@ ${live.text}
 
       if (!finalImageUrl) {
         return NextResponse.json({
-          reply: `Não consegui processar a imagem agora: ${
+          reply: `Não consegui gerar a imagem agora: ${
             lastError || 'verifique o saldo ou a chave da API de imagem.'
           }`,
           conversationId: currentConvId,
