@@ -267,7 +267,7 @@ function renderInlineFormatting(text: string): React.ReactNode[] {
   });
 }
 
-function FormattedAssistantText({ text }: { text: string }) {
+function FormattedPlainText({ text }: { text: string }) {
   const blocks = text.split(/\n{2,}/);
 
   return (
@@ -316,6 +316,113 @@ function FormattedAssistantText({ text }: { text: string }) {
           </p>
         );
       })}
+    </div>
+  );
+}
+
+type TextSegment = { type: 'text' | 'code'; content: string; lang?: string };
+
+/** Separa o texto em trechos normais e blocos de código (```lang ... ```). */
+function splitCodeSegments(text: string): TextSegment[] {
+  const segs: TextSegment[] = [];
+  const re = /```([^\n`]*)\n([\s\S]*?)(?:```|$)/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    if (m.index > last) {
+      segs.push({ type: 'text', content: text.slice(last, m.index) });
+    }
+    segs.push({
+      type: 'code',
+      lang: m[1].trim(),
+      content: m[2].replace(/\n$/, ''),
+    });
+    last = re.lastIndex;
+    if (re.lastIndex === m.index) re.lastIndex++;
+  }
+  if (last < text.length) segs.push({ type: 'text', content: text.slice(last) });
+  return segs;
+}
+
+function guessCodeFileName(lang: string, code: string): string {
+  const first = code.split('\n')[0] || '';
+  const fromComment = first.match(
+    /^(?:\/\/|#|--|\/\*|<!--)\s*([\w./\\@[\]-]+\.[A-Za-z0-9]+)/
+  );
+  if (fromComment) return fromComment[1].split(/[\\/]/).pop() || 'codigo.txt';
+  const ext: Record<string, string> = {
+    ts: 'ts', typescript: 'ts', tsx: 'tsx', js: 'js', javascript: 'js',
+    jsx: 'jsx', json: 'json', python: 'py', py: 'py', sql: 'sql', css: 'css',
+    html: 'html', bash: 'sh', sh: 'sh', yaml: 'yml', yml: 'yml', md: 'md',
+    markdown: 'md',
+  };
+  return `codigo-nemoai.${ext[lang.toLowerCase()] || 'txt'}`;
+}
+
+function CodeBlock({ lang, code }: { lang: string; code: string }) {
+  const [copied, setCopied] = useState(false);
+  const fileName = guessCodeFileName(lang, code);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {}
+  }
+
+  function download() {
+    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  return (
+    <div className="rounded-xl border border-zinc-700 bg-black overflow-hidden">
+      <div className="flex items-center justify-between gap-2 bg-zinc-800 px-3 py-1.5 text-[11px] text-zinc-300">
+        <span className="truncate font-mono">{lang || 'código'}</span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={copy}
+            className="rounded-md bg-zinc-700 hover:bg-zinc-600 px-2 py-0.5 text-zinc-100 transition"
+          >
+            {copied ? 'Copiado!' : 'Copiar'}
+          </button>
+          <button
+            type="button"
+            onClick={download}
+            title={`Baixar como ${fileName}`}
+            className="rounded-md bg-emerald-500 hover:bg-emerald-400 px-2 py-0.5 font-medium text-zinc-950 transition"
+          >
+            Baixar
+          </button>
+        </div>
+      </div>
+      <pre className="overflow-x-auto p-3 text-[12px] leading-relaxed text-zinc-100">
+        <code className="font-mono whitespace-pre">{code}</code>
+      </pre>
+    </div>
+  );
+}
+
+function FormattedAssistantText({ text }: { text: string }) {
+  const segments = splitCodeSegments(text);
+  return (
+    <div className="space-y-2.5">
+      {segments.map((seg, i) =>
+        seg.type === 'code' ? (
+          <CodeBlock key={i} lang={seg.lang || ''} code={seg.content} />
+        ) : seg.content.trim() ? (
+          <FormattedPlainText key={i} text={seg.content} />
+        ) : null
+      )}
     </div>
   );
 }
