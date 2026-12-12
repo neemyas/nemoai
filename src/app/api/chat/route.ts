@@ -451,13 +451,13 @@ async function classifyImageRequest(
           content: `Analyze the user's Portuguese image request and return ONLY valid JSON with:
 {
   "action": "real_photo" | "ai_generate",
-  "correctedSubject": "corrected name/subject in Portuguese (fix typos like 'peé' -> 'Pelé', 'anita' -> 'Anitta')",
+  "correctedSubject": "corrected name/subject in Portuguese (fix typos like 'peé' -> 'Pelé', 'anita' -> 'Anitta', 'cownboy' -> 'cowboy')",
   "searchQuery": "clean query to find an authentic real photo on the web if real_photo",
   "englishPrompt": "detailed photorealistic English prompt describing the exact person/celebrity facial features, clothing, and scene if ai_generate"
 }
 Rules:
-- Use "real_photo" ONLY when the user wants an actual existing real-world photograph of a person, celebrity, athlete, place, or event WITHOUT an invented/fictional costume, action, or mashup (e.g. "foto da Anitta", "foto do Pelé", "foto do elenco do Corinthians").
-- Use "ai_generate" whenever the user asks for a custom scene, outfit, mashup, pose, or fantasy/fictional situation (e.g. "Pelé com um chapéu de cowboy", "Anitta na lua", "Messi jogando basquete", "crie uma imagem de...").
+- Use "real_photo" ONLY when the user wants an actual existing real-world photograph of a person, celebrity, athlete, place, or event WITHOUT an invented/fictional costume, action, or mashup (e.g. "foto da Anitta", "foto do Pelé").
+- Use "ai_generate" whenever the user asks for a custom scene, outfit, mashup, pose, or fantasy/fictional situation (e.g. "Pelé com um chapéu de cowboy", "Anitta na lua", "crie uma imagem de...").
 Return ONLY the JSON object, no markdown.`,
         },
         { role: 'user', content: rawRequest },
@@ -626,11 +626,20 @@ async function searchRealWeb(
 async function generateOpenAiImage(
   prompt: string,
   parsedImage?: { buf: Buffer; mimeType: string } | null
-): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
+): Promise<{
+  dataUrl?: string;
+  modelUsed: string;
+  error?: string;
+  billingOrQuotaError?: boolean;
+}> {
   const apiKey = process.env.OPENAI_API_KEY?.trim();
   const modelName = process.env.OPENAI_IMAGE_MODEL?.trim() || 'gpt-image-1';
   if (!apiKey) {
-    return { modelUsed: `openai:${modelName}`, error: 'OPENAI_API_KEY ausente.' };
+    return {
+      modelUsed: `openai:${modelName}`,
+      error: 'OPENAI_API_KEY ausente.',
+      billingOrQuotaError: true,
+    };
   }
 
   try {
@@ -660,9 +669,15 @@ async function generateOpenAiImage(
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
+        const msg = data?.error?.message || `Erro OpenAI edit (${resp.status})`;
+        const isBilling =
+          resp.status === 402 ||
+          resp.status === 429 ||
+          /quota|billing|credit|insufficient/i.test(msg);
         return {
           modelUsed: `openai:${modelName}`,
-          error: data?.error?.message || `Erro OpenAI edit (${resp.status})`,
+          error: msg,
+          billingOrQuotaError: isBilling,
         };
       }
       const item = data?.data?.[0];
@@ -694,9 +709,15 @@ async function generateOpenAiImage(
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
+      const msg = data?.error?.message || `Erro OpenAI (${resp.status})`;
+      const isBilling =
+        resp.status === 402 ||
+        resp.status === 429 ||
+        /quota|billing|credit|insufficient/i.test(msg);
       return {
         modelUsed: `openai:${modelName}`,
-        error: data?.error?.message || `Erro OpenAI (${resp.status})`,
+        error: msg,
+        billingOrQuotaError: isBilling,
       };
     }
     const item = data?.data?.[0];
@@ -783,7 +804,7 @@ async function generateAiHordeImage(
             width: 512,
             height: 512,
             n: 1,
-            ...(options.incomingBase64 ? { denoising_strength: 0.45 } : {}),
+            ...(options.incomingBase64 ? { denoising_strength: 0.42 } : {}),
           },
           ...(options.incomingBase64
             ? {
@@ -1217,7 +1238,7 @@ ${live.text}
       const nsfwNeeded = ADULT_REGEX.test(cleanNoTag);
       const parsedImage = incomingImage ? parseDataUrl(incomingImage) : null;
 
-      /* 4A. Pedido sem anexo: decidir entre foto real da web ou cena criada por IA */
+      /* 4A. Pedido sem anexo: foto real existente na web quando aplicável */
       if (!parsedImage && !nsfwNeeded) {
         const plan = await classifyImageRequest(cleanNoTag, textModel);
 
@@ -1259,7 +1280,7 @@ ${live.text}
         }
       }
 
-      /* 4B. Edição de foto anexada ou geração de cena criativa por IA */
+      /* 4B. Edição de foto anexada ou geração de cena por IA */
       const quota = await checkAndConsumeQuota(
         req,
         sb,
@@ -1301,38 +1322,42 @@ ${live.text}
       }
 
       let finalImageUrl: string | undefined;
-      let providerUsed = 'openai';
+      let providerUsed = 'cf-flux-1-schnell';
       let lastError: string | undefined;
 
       if (parsedImage && !nsfwNeeded) {
-        const oaEdit = await generateOpenAiImage(promptEn, parsedImage);
-        providerUsed = oaEdit.modelUsed;
-        if (oaEdit.dataUrl) {
-          finalImageUrl = oaEdit.dataUrl;
+        /* Edição de foto anexada: tenta AI Horde img2img (sem travar por falta de crédito na OpenAI) */
+        const hordeEdit = await generateAiHordeImage(promptEn, {
+          nsfw: false,
+          incomingBase64: parsedImage.base64,
+        });
+        providerUsed = hordeEdit.modelUsed;
+        if (hordeEdit.dataUrl) {
+          finalImageUrl = hordeEdit.dataUrl;
         } else {
-          lastError = oaEdit.error;
-        }
-
-        if (!finalImageUrl) {
-          const hordeEdit = await generateAiHordeImage(promptEn, {
-            nsfw: false,
-            incomingBase64: parsedImage.base64,
-          });
-          providerUsed = hordeEdit.modelUsed;
-          if (hordeEdit.dataUrl) finalImageUrl = hordeEdit.dataUrl;
-          else if (!lastError) lastError = hordeEdit.error;
+          lastError = hordeEdit.error;
+          const oaEdit = await generateOpenAiImage(promptEn, parsedImage);
+          providerUsed = oaEdit.modelUsed;
+          if (oaEdit.dataUrl) finalImageUrl = oaEdit.dataUrl;
+          else if (!oaEdit.billingOrQuotaError && oaEdit.error) {
+            lastError = oaEdit.error;
+          }
         }
       } else if (!parsedImage && !nsfwNeeded) {
-        const oa = await generateOpenAiImage(promptEn, null);
-        providerUsed = oa.modelUsed;
-        if (oa.dataUrl) {
-          finalImageUrl = oa.dataUrl;
+        /* Geração de imagem: prioriza Cloudflare FLUX + fallback AI Horde */
+        const cf = await generateCloudflareFluxImage(promptEn);
+        providerUsed = 'cf-flux-1-schnell';
+        if (cf.dataUrl) {
+          finalImageUrl = cf.dataUrl;
         } else {
-          lastError = oa.error;
-          const cf = await generateCloudflareFluxImage(promptEn);
-          providerUsed = 'cf-flux-1-schnell';
-          if (cf.dataUrl) finalImageUrl = cf.dataUrl;
-          else lastError = cf.error || lastError;
+          lastError = cf.error;
+          const horde = await generateAiHordeImage(promptEn, {
+            nsfw: false,
+            incomingBase64: null,
+          });
+          providerUsed = horde.modelUsed;
+          if (horde.dataUrl) finalImageUrl = horde.dataUrl;
+          else lastError = horde.error || lastError;
         }
       } else {
         const hordeNsfw = await generateAiHordeImage(promptEn, {
@@ -1346,8 +1371,8 @@ ${live.text}
 
       if (!finalImageUrl) {
         return NextResponse.json({
-          reply: `Não consegui gerar a imagem agora: ${
-            lastError || 'verifique o saldo ou a chave da API de imagem.'
+          reply: `Não consegui processar a imagem agora: ${
+            lastError || 'tente novamente em instantes.'
           }`,
           conversationId: currentConvId,
           modelUsed: providerUsed,
