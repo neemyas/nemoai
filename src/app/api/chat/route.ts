@@ -152,7 +152,7 @@ async function checkAndConsumeQuota(
     return {
       allowed: false,
       planId,
-      reason: `As tuas ${maxImages} imagens diárias do plano ${planCfg.name} esgotaram hoje.`,
+      reason: `Suas ${maxImages} imagens diárias do plano ${planCfg.name} esgotaram hoje.`,
       nextImagesToday: imagesToday,
       nextVideosToday: videosToday,
       today,
@@ -165,7 +165,7 @@ async function checkAndConsumeQuota(
       reason:
         maxVideos === 0
           ? 'A geração de vídeos está disponível a partir do plano NemoAI Pro.'
-          : `Os teus ${maxVideos} vídeos diários do plano ${planCfg.name} esgotaram hoje.`,
+          : `Seus ${maxVideos} vídeos diários do plano ${planCfg.name} esgotaram hoje.`,
       nextImagesToday: imagesToday,
       nextVideosToday: videosToday,
       today,
@@ -393,9 +393,7 @@ function buildValidPdfBuffer(title: string, bodyText: string): Buffer {
     }
     for (const line of pages[p]) {
       if (line) {
-        ops.push(
-          `BT /F1 11 Tf 50 ${y} Td <${toWinAnsiHex(line)}> Tj ET`
-        );
+        ops.push(`BT /F1 11 Tf 50 ${y} Td <${toWinAnsiHex(line)}> Tj ET`);
       }
       y -= 15;
     }
@@ -429,7 +427,7 @@ function buildValidPdfBuffer(title: string, bodyText: string): Buffer {
   return Buffer.from(pdf, 'ascii');
 }
 
-/* ---------------- BUSCA REAL (ELENCO / FOTOS ORIGINAIS) ---------------- */
+/* ---------------- BUSCA REAL (ELENCO / FOTOS ORIGINAIS / FONTES) ---------------- */
 const REAL_MEDIA_OR_FACT_REGEX =
   /\b(elenco|escala[çc][ãa]o|time\s+real|time\s+atual|time\s+oficial|jogadores\s+reais|foto\s+real|foto\s+original|fotos\s+reais|fotos\s+originais|imagem\s+real|imagem\s+original|oficial\s+d[eo]|plantel|entrada\s+em\s+campo|foto\s+de\s+t[íi]tulo)\b/i;
 
@@ -483,7 +481,7 @@ async function searchRealWeb(
       signal: AbortSignal.timeout(14_000),
       body: JSON.stringify({
         api_key: tavilyKey,
-        query: `${query} ${new Date().getFullYear()}`,
+        query,
         max_results: 6,
         search_depth: 'advanced',
         include_answer: true,
@@ -520,7 +518,7 @@ async function searchRealWeb(
         (r, i) =>
           `[${i + 1}] ${r.title || 'Fonte'}: ${String(r.content || '').slice(
             0,
-            350
+            450
           )} | URL: ${r.url || ''}`
       )
       .join('\n');
@@ -883,7 +881,14 @@ export async function POST(req: NextRequest) {
 
     /* ---------------- 1. EXPORTAR PDF / ARQUIVO PARA DOWNLOAD ---------------- */
     if (!incomingImage && FILE_REQUEST_REGEX.test(cleanNoTag)) {
-      const live = await searchRealWeb(cleanNoTag, false);
+      const searchQuery = cleanNoTag
+        .replace(/\b(me\s+envie|envie|mande|gera|gerar|cria|criar|um|pdf|do|da|de)\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const live = await searchRealWeb(
+        `${searchQuery || cleanNoTag} texto completo pdf download`,
+        false
+      );
       const topicTitle = buildTopicTitle(cleanNoTag, '');
       let docText = '';
 
@@ -894,15 +899,20 @@ export async function POST(req: NextRequest) {
             messages: [
               {
                 role: 'system',
-                content: `Você escreve documentos completos, detalhados e bem organizados em português do Brasil para exportação em PDF/arquivo. Use os dados de referência quando disponíveis:\n${live.text}\nEscreva com capítulos, seções e parágrafos completos, sem tags <think> e sem usar asteriscos duplos.`,
+                content: `Você gera o conteúdo real e direto solicitado pelo usuário para exportação em arquivo.
+Regras obrigatórias:
+1. Vá direto ao conteúdo pedido (capítulos, textos, orações, receitas, leis, código, apostila ou obra em domínio público), sem preâmbulo sobre a solicitação do usuário e sem sermão ou guia meta-explicativo.
+2. Quando houver links de fontes públicas encontrados abaixo, inclua-os ao final em "Fontes públicas encontradas":
+${live.text}
+3. Escreva em português do Brasil, bem organizado em seções, sem tags <think> e sem asteriscos duplos.`,
               },
               {
                 role: 'user',
-                content: `Escreva o documento completo e detalhado sobre: ${cleanNoTag}`,
+                content: cleanNoTag,
               },
             ],
-            temperature: 0.35,
-            max_tokens: 2500,
+            temperature: 0.3,
+            max_tokens: 3000,
           });
           const generated = genRes.choices[0]?.message?.content
             ?.replace(/<think>[\s\S]*?<\/think>/gi, '')
@@ -915,9 +925,7 @@ export async function POST(req: NextRequest) {
       }
 
       if (!docText) {
-        docText = `Documento: ${topicTitle}\n\nSolicitação: ${cleanNoTag}\n\n${
-          live.text || 'Resumo gerado pelo NemoAI.'
-        }`;
+        docText = `${topicTitle}\n\n${live.text || cleanNoTag}`;
       }
 
       const wantsCsv = /\b(csv|planilha|\.csv)\b/i.test(cleanNoTag);
@@ -973,7 +981,15 @@ export async function POST(req: NextRequest) {
         fileDataUrl = `data:application/pdf;base64,${pdfBuf.toString('base64')}`;
       }
 
-      const reply = `Arquivo pronto: ${fileName}`;
+      const linksBlock =
+        live.sources.length > 0
+          ? `\n\nFontes encontradas:\n${live.sources
+              .slice(0, 3)
+              .map((s) => `- [${s.title}](${s.url})`)
+              .join('\n')}`
+          : '';
+
+      const reply = `Arquivo pronto: ${fileName}${linksBlock}`;
 
       if (currentConvId && sb) {
         try {
@@ -997,6 +1013,7 @@ export async function POST(req: NextRequest) {
         downloadUrl: fileDataUrl,
         fileName,
         fileMimeType,
+        sources: live.sources,
         conversationId: currentConvId,
         modelUsed: textModel,
       });
@@ -1009,7 +1026,10 @@ export async function POST(req: NextRequest) {
     if (wantsRealEntity) {
       const wantsPhotoToo =
         generateImage || mode === 'Imagem' || IMAGE_WORD.test(cleanNoTag);
-      const live = await searchRealWeb(cleanNoTag, wantsPhotoToo);
+      const live = await searchRealWeb(
+        `${cleanNoTag} ${new Date().getFullYear()}`,
+        wantsPhotoToo
+      );
 
       let replyText = 'Não encontrei dados atualizados agora.';
       try {
