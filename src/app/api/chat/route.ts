@@ -751,6 +751,79 @@ async function generateOpenAiImage(
   }
 }
 
+async function generateGeminiImage(
+  prompt: string,
+  parsedImage: { base64: string; mimeType: string }
+): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const modelName =
+    process.env.GEMINI_IMAGE_MODEL?.trim() || 'gemini-2.5-flash-image';
+  const modelUsed = `gemini:${modelName}`;
+  if (!apiKey) return { modelUsed, error: 'GEMINI_API_KEY ausente.' };
+
+  try {
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        modelName
+      )}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          'x-goog-api-key': apiKey,
+          'Content-Type': 'application/json',
+        },
+        signal: AbortSignal.timeout(45_000),
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: prompt },
+                {
+                  inline_data: {
+                    mime_type: parsedImage.mimeType,
+                    data: parsedImage.base64,
+                  },
+                },
+              ],
+            },
+          ],
+          generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
+        }),
+      }
+    );
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      return {
+        modelUsed,
+        error: data?.error?.message || `Erro Gemini (${resp.status})`,
+      };
+    }
+    const parts: Array<{
+      inlineData?: { mimeType?: string; data?: string };
+      inline_data?: { mime_type?: string; data?: string };
+    }> = data?.candidates?.[0]?.content?.parts || [];
+    for (const part of parts) {
+      const inline = part.inlineData || part.inline_data;
+      if (inline?.data) {
+        const mime =
+          (part.inlineData?.mimeType || part.inline_data?.mime_type) ||
+          'image/png';
+        return { dataUrl: `data:${mime};base64,${inline.data}`, modelUsed };
+      }
+    }
+    const reason =
+      data?.promptFeedback?.blockReason ||
+      data?.candidates?.[0]?.finishReason ||
+      'sem imagem na resposta';
+    return { modelUsed, error: `Gemini não devolveu imagem (${reason}).` };
+  } catch (err: unknown) {
+    return {
+      modelUsed,
+      error: err instanceof Error ? err.message : 'Erro Gemini.',
+    };
+  }
+}
+
 async function generateCloudflareFluxImage(
   prompt: string
 ): Promise<{ dataUrl?: string; error?: string }> {
@@ -1374,28 +1447,48 @@ ${live.text}
         /* Edição de foto anexada: OpenAI primeiro (mantém o rosto); AI Horde
            (SD 1.5 img2img) só como reserva, pois não preserva a identidade. */
         const startedAt = Date.now();
-        const oaEdit = await generateOpenAiImage(promptEn, parsedImage);
-        providerUsed = oaEdit.modelUsed;
-        if (oaEdit.dataUrl) {
-          finalImageUrl = oaEdit.dataUrl;
-        } else {
-          lastError = oaEdit.error;
-          console.warn('[chat] edição OpenAI falhou:', oaEdit.error);
-          if (Date.now() - startedAt < 20_000) {
-            const hordeEdit = await generateAiHordeImage(promptEn, {
-              nsfw: false,
-              incomingBase64: parsedImage.base64,
-            });
-            providerUsed = hordeEdit.modelUsed;
-            if (hordeEdit.dataUrl) {
-              finalImageUrl = hordeEdit.dataUrl;
-              console.warn(
-                '[chat] usando AI Horde na edição: o rosto pode não ficar idêntico. Configure OPENAI_API_KEY.'
-              );
-            } else {
-              lastError = `${oaEdit.error || ''} | ${hordeEdit.error || ''}`;
-            }
+        const errors: string[] = [];
+
+        const gem = await generateGeminiImage(promptEn, parsedImage);
+        providerUsed = gem.modelUsed;
+        if (gem.dataUrl) {
+          finalImageUrl = gem.dataUrl;
+        } else if (gem.error && !/ausente/.test(gem.error)) {
+          errors.push(gem.error);
+          console.warn('[chat] edição Gemini falhou:', gem.error);
+        }
+
+        if (!finalImageUrl && Date.now() - startedAt < 30_000) {
+          const oaEdit = await generateOpenAiImage(promptEn, parsedImage);
+          providerUsed = oaEdit.modelUsed;
+          if (oaEdit.dataUrl) {
+            finalImageUrl = oaEdit.dataUrl;
+          } else if (oaEdit.error && !/ausente/.test(oaEdit.error)) {
+            errors.push(oaEdit.error);
+            console.warn('[chat] edição OpenAI falhou:', oaEdit.error);
           }
+        }
+
+        if (!finalImageUrl && Date.now() - startedAt < 20_000) {
+          const hordeEdit = await generateAiHordeImage(promptEn, {
+            nsfw: false,
+            incomingBase64: parsedImage.base64,
+          });
+          providerUsed = hordeEdit.modelUsed;
+          if (hordeEdit.dataUrl) {
+            finalImageUrl = hordeEdit.dataUrl;
+            console.warn(
+              '[chat] usando AI Horde na edição: o rosto pode não ficar idêntico. Configure GEMINI_API_KEY.'
+            );
+          } else if (hordeEdit.error) {
+            errors.push(hordeEdit.error);
+          }
+        }
+
+        if (!finalImageUrl) {
+          lastError = errors.length
+            ? errors.join(' | ')
+            : 'nenhum provedor de edição configurado (defina GEMINI_API_KEY).';
         }
       } else if (!parsedImage && !nsfwNeeded) {
         /* Geração de imagem: prioriza Cloudflare FLUX + fallback AI Horde */
