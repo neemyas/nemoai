@@ -427,24 +427,48 @@ function buildValidPdfBuffer(title: string, bodyText: string): Buffer {
   return Buffer.from(pdf, 'ascii');
 }
 
-/* ---------------- BUSCA REAL (ELENCO / FOTOS ORIGINAIS / FONTES) ---------------- */
+/* ---------------- BUSCA REAL (FAMOSOS / ELENCO / FOTOS ORIGINAIS) ---------------- */
 const REAL_MEDIA_OR_FACT_REGEX =
-  /\b(elenco|escala[çc][ãa]o|time\s+real|time\s+atual|time\s+oficial|jogadores\s+reais|foto\s+real|foto\s+original|fotos\s+reais|fotos\s+originais|imagem\s+real|imagem\s+original|oficial\s+d[eo]|plantel|entrada\s+em\s+campo|foto\s+de\s+t[íi]tulo)\b/i;
+  /\b(elenco|escala[çc][ãa]o|time\s+real|time\s+atual|time\s+oficial|jogadores\s+reais|foto\s+real|foto\s+original|fotos\s+reais|fotos\s+originais|imagem\s+real|imagem\s+original|oficial\s+d[eo]|plantel|entrada\s+em\s+campo|foto\s+de\s+t[íi]tulo|cantor\w*|famos\w*|artista|atriz|ator|jogador\w*|anitta|neymar|messi|cristiano)\b/i;
+
+function cleanPhotoSearchQuery(raw: string): string {
+  return (
+    raw
+      .replace(
+        /\b(me\s+envie|envie|mande|gera|gerar|gere|cria|criar|crie|faz|fazer|fa[cç]a|quero|preciso|mostra|mostrar|mostre|uma|um|foto|fotos|imagem|imagens|de|da|do|das|dos|cantor\w*|famos\w*|real|original|oficial)\b/gi,
+        ' '
+      )
+      .replace(/\s+/g, ' ')
+      .trim() || raw
+  );
+}
 
 async function resolveFirstWorkingImageUrl(
   candidates: string[]
 ): Promise<string | undefined> {
-  for (const url of candidates.slice(0, 6)) {
+  for (const url of candidates.slice(0, 10)) {
     if (!isCandidateImageUrl(url)) continue;
     try {
+      const parsed = new URL(url);
       const resp = await fetch(url, {
-        signal: AbortSignal.timeout(6_000),
+        signal: AbortSignal.timeout(7_000),
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+          Referer: `${parsed.protocol}//${parsed.host}/`,
+        },
       });
       if (!resp.ok) continue;
-      const contentType = resp.headers.get('content-type') || '';
-      if (!contentType.startsWith('image/')) continue;
+      const contentType = (resp.headers.get('content-type') || '')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+      if (!contentType.startsWith('image/') || contentType.includes('svg')) {
+        continue;
+      }
       const buf = Buffer.from(await resp.arrayBuffer());
-      if (buf.length < 1024 || buf.length > 4_000_000) continue;
+      if (buf.length < 2048 || buf.length > 8_000_000) continue;
       return `data:${contentType};base64,${buf.toString('base64')}`;
     } catch {}
   }
@@ -882,7 +906,10 @@ export async function POST(req: NextRequest) {
     /* ---------------- 1. EXPORTAR PDF / ARQUIVO PARA DOWNLOAD ---------------- */
     if (!incomingImage && FILE_REQUEST_REGEX.test(cleanNoTag)) {
       const searchQuery = cleanNoTag
-        .replace(/\b(me\s+envie|envie|mande|gera|gerar|cria|criar|um|pdf|do|da|de)\b/gi, ' ')
+        .replace(
+          /\b(me\s+envie|envie|mande|gera|gerar|cria|criar|um|pdf|do|da|de)\b/gi,
+          ' '
+        )
         .replace(/\s+/g, ' ')
         .trim();
       const live = await searchRealWeb(
@@ -1019,83 +1046,61 @@ ${live.text}
       });
     }
 
-    /* ---------------- 2. ELENCO REAL / FOTO ORIGINAL REAL ---------------- */
+    /* ---------------- 2. FAMOSOS / ELENCO REAL / FOTO ORIGINAL REAL ---------------- */
+    const wantsPhotoRequest =
+      !incomingImage &&
+      (generateImage ||
+        mode === 'Imagem' ||
+        (IMAGE_WORD.test(cleanNoTag) && IMAGE_VERB.test(cleanNoTag)));
     const wantsRealEntity =
-      !incomingImage && REAL_MEDIA_OR_FACT_REGEX.test(cleanNoTag);
+      !incomingImage &&
+      (REAL_MEDIA_OR_FACT_REGEX.test(cleanNoTag) || wantsPhotoRequest);
 
     if (wantsRealEntity) {
-      const wantsPhotoToo =
-        generateImage || mode === 'Imagem' || IMAGE_WORD.test(cleanNoTag);
+      const wantsPhotoToo = wantsPhotoRequest || IMAGE_WORD.test(cleanNoTag);
+      const photoQuery = cleanPhotoSearchQuery(cleanNoTag);
       const live = await searchRealWeb(
-        `${cleanNoTag} ${new Date().getFullYear()}`,
+        wantsPhotoToo
+          ? `${photoQuery} foto oficial portrait`
+          : `${cleanNoTag} ${new Date().getFullYear()}`,
         wantsPhotoToo
       );
 
-      let replyText = 'Não encontrei dados atualizados agora.';
+      let realImageUrl: string | undefined = wantsPhotoToo
+        ? await resolveFirstWorkingImageUrl(live.images)
+        : undefined;
+
+      let replyText = '';
       try {
         const ansRes = await groq.chat.completions.create({
           model: textModel,
           messages: [
             {
               role: 'system',
-              content: `Você é o NemoAI. Responda de forma direta em português do Brasil usando os dados encontrados na busca abaixo. Cite os links reais das fontes:\n\n${live.text}`,
+              content: wantsPhotoToo && !realImageUrl
+                ? `Você é o NemoAI. O usuário pediu uma foto de "${photoQuery}", mas nenhum arquivo de imagem direto carregou automaticamente do servidor. Responda de forma curta e útil em português do Brasil e liste os links reais encontrados na busca para ele abrir/ver:\n\n${live.text}`
+                : `Você é o NemoAI. Responda de forma direta em português do Brasil usando os dados encontrados na busca abaixo. Cite os links reais das fontes quando relevante:\n\n${live.text}`,
             },
             { role: 'user', content: cleanNoTag },
           ],
           temperature: 0.2,
-          max_tokens: 1500,
+          max_tokens: 1200,
         });
         const generated = ansRes.choices[0]?.message?.content?.trim();
         if (generated) replyText = generated;
       } catch (err) {
-        console.error('Erro na resposta de elenco/entidade real:', err);
+        console.error('Erro na resposta de entidade/foto real:', err);
       }
 
-      let realImageUrl: string | undefined = wantsPhotoToo
-        ? await resolveFirstWorkingImageUrl(live.images)
-        : undefined;
-
-      if (wantsPhotoToo && !realImageUrl) {
-        const quota = await checkAndConsumeQuota(
-          req,
-          sb,
-          userId,
-          userEmail,
-          'image'
-        );
-        if (quota.allowed) {
-          const cf = await generateCloudflareFluxImage(
-            `sports poster design, ${cleanNoTag}, dramatic stadium lighting, crisp typography layout, high detail`
-          );
-          if (cf.dataUrl) {
-            realImageUrl = cf.dataUrl;
-          } else {
-            const oa = await generateOpenAiImage(
-              `sports poster design, ${cleanNoTag}, dramatic stadium lighting, crisp layout`,
-              null
-            );
-            if (oa.dataUrl) realImageUrl = oa.dataUrl;
-          }
-          if (!isUnlimitedUser(userEmail) && realImageUrl) {
-            const res = NextResponse.json({
-              reply: replyText,
-              topicTitle: buildTopicTitle(cleanNoTag, replyText),
-              imageUrl: realImageUrl,
-              downloadUrl: realImageUrl,
-              usedSearch: live.usedSearch,
-              sources: live.sources,
-              conversationId: currentConvId,
-              modelUsed: realImageUrl ? 'image-fallback' : 'tavily-real-search',
-            });
-            writeCookieQuota(
-              res,
-              quota.today,
-              quota.nextImagesToday,
-              quota.nextVideosToday
-            );
-            return res;
-          }
-        }
+      if (!replyText) {
+        replyText = realImageUrl
+          ? `Foto real encontrada: ${photoQuery}`
+          : live.sources.length > 0
+            ? `Não consegui carregar a foto direto na tela, mas encontrei estas fontes reais para ${photoQuery}:\n${live.sources
+                .slice(0, 3)
+                .map((s) => `- [${s.title}](${s.url})`)
+                .join('\n')}`
+            : `Não encontrei uma foto real disponível de ${photoQuery} agora.`;
       }
 
       return NextResponse.json({
