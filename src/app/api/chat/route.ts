@@ -257,8 +257,8 @@ function isCandidateImageUrl(url: string): boolean {
 }
 
 const FALLBACK_GROQ_MODELS = [
-  'qwen/qwen3-32b',
   'llama-3.3-70b-versatile',
+  'qwen/qwen3-32b',
   'meta-llama/llama-4-scout-17b-16e-instruct',
 ];
 
@@ -294,14 +294,14 @@ async function resolveGroqModel(
     return requestedModel;
   }
   return (
-    availableIds.find((id) => id.includes('qwen3-32b')) ||
     availableIds.find((id) => id.includes('llama-3.3-70b')) ||
+    availableIds.find((id) => id.includes('qwen3-32b')) ||
     availableIds[0] ||
     'llama-3.3-70b-versatile'
   );
 }
 
-/* ---------------- GERADOR NATIVO DE PDF VÁLIDO ---------------- */
+/* ---------------- GERADOR NATIVO DE PDF COM COORDENADAS EXPLÍCITAS ---------------- */
 function toWinAnsiHex(text: string): string {
   const map: Record<number, number> = {
     0x20ac: 0x80, 0x201a: 0x82, 0x0192: 0x83, 0x201e: 0x84, 0x2026: 0x85,
@@ -325,7 +325,7 @@ function toWinAnsiHex(text: string): string {
   return hex;
 }
 
-function wrapTextLines(text: string, maxChars = 84): string[] {
+function wrapTextLines(text: string, maxChars = 82): string[] {
   const out: string[] = [];
   for (const rawLine of text.replace(/\r\n/g, '\n').split('\n')) {
     const line = rawLine.trimEnd();
@@ -355,7 +355,8 @@ function buildValidPdfBuffer(title: string, bodyText: string): Buffer {
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .replace(/[*#`]/g, '')
     .trim();
-  const lines = wrapTextLines(cleanBody || 'Documento gerado pelo NemoAI', 84);
+
+  const lines = wrapTextLines(cleanBody || 'Documento gerado pelo NemoAI', 82);
   const linesPerPage = 44;
   const pages: string[][] = [];
   for (let i = 0; i < lines.length; i += linesPerPage) {
@@ -380,23 +381,24 @@ function buildValidPdfBuffer(title: string, bodyText: string): Buffer {
 
   const pageIds: number[] = [];
   for (let p = 0; p < pages.length; p++) {
-    const ops: string[] = ['BT'];
+    const ops: string[] = [];
     let y = 785;
     if (p === 0 && title.trim()) {
       ops.push(
-        `/F2 15 Tf 50 ${y} Td <${toWinAnsiHex(title.trim().slice(0, 75))}> Tj`
+        `BT /F2 15 Tf 50 ${y} Td <${toWinAnsiHex(
+          title.trim().slice(0, 75)
+        )}> Tj ET`
       );
       y -= 28;
     }
-    ops.push(`/F1 11 Tf 50 ${y} Td 15 TL`);
     for (const line of pages[p]) {
-      if (!line) {
-        ops.push('T*');
-      } else {
-        ops.push(`<${toWinAnsiHex(line)}> Tj T*`);
+      if (line) {
+        ops.push(
+          `BT /F1 11 Tf 50 ${y} Td <${toWinAnsiHex(line)}> Tj ET`
+        );
       }
+      y -= 15;
     }
-    ops.push('ET');
     const stream = ops.join('\n');
     const contentId = addObj(
       `<< /Length ${Buffer.byteLength(stream, 'ascii')} >>\nstream\n${stream}\nendstream`
@@ -882,25 +884,40 @@ export async function POST(req: NextRequest) {
     /* ---------------- 1. EXPORTAR PDF / ARQUIVO PARA DOWNLOAD ---------------- */
     if (!incomingImage && FILE_REQUEST_REGEX.test(cleanNoTag)) {
       const live = await searchRealWeb(cleanNoTag, false);
-      let docText = `Conteúdo sobre: ${cleanNoTag}`;
+      const topicTitle = buildTopicTitle(cleanNoTag, '');
+      let docText = '';
 
-      try {
-        const genRes = await groq.chat.completions.create({
-          model: textModel,
-          messages: [
-            {
-              role: 'system',
-              content: `Gera o conteúdo estruturado e direto de documentos solicitados pelo utilizador em português do Brasil. Usa os dados abaixo quando relevante:\n${live.text}\nEscreve em texto puro organizado com títulos e linhas curtas, sem tags <think> e sem excesso de markdown.`,
-            },
-            { role: 'user', content: cleanNoTag },
-          ],
-          temperature: 0.3,
-          max_tokens: 1200,
-        });
-        const generated = genRes.choices[0]?.message?.content?.trim();
-        if (generated) docText = generated;
-      } catch (err) {
-        console.error('Erro ao redigir conteúdo do arquivo:', err);
+      for (const candidateModel of [textModel, ...FALLBACK_GROQ_MODELS]) {
+        try {
+          const genRes = await groq.chat.completions.create({
+            model: candidateModel,
+            messages: [
+              {
+                role: 'system',
+                content: `Você escreve documentos completos, detalhados e bem organizados em português do Brasil para exportação em PDF/arquivo. Use os dados de referência quando disponíveis:\n${live.text}\nEscreva com capítulos, seções e parágrafos completos, sem tags <think> e sem usar asteriscos duplos.`,
+              },
+              {
+                role: 'user',
+                content: `Escreva o documento completo e detalhado sobre: ${cleanNoTag}`,
+              },
+            ],
+            temperature: 0.35,
+            max_tokens: 2500,
+          });
+          const generated = genRes.choices[0]?.message?.content
+            ?.replace(/<think>[\s\S]*?<\/think>/gi, '')
+            .trim();
+          if (generated && generated.length > 80) {
+            docText = generated;
+            break;
+          }
+        } catch {}
+      }
+
+      if (!docText) {
+        docText = `Documento: ${topicTitle}\n\nSolicitação: ${cleanNoTag}\n\n${
+          live.text || 'Resumo gerado pelo NemoAI.'
+        }`;
       }
 
       const wantsCsv = /\b(csv|planilha|\.csv)\b/i.test(cleanNoTag);
@@ -908,7 +925,6 @@ export async function POST(req: NextRequest) {
       const wantsTxt = /\b(txt|\.txt)\b/i.test(cleanNoTag);
       const wantsMd = /\b(markdown|\.md)\b/i.test(cleanNoTag);
 
-      const topicTitle = buildTopicTitle(cleanNoTag, docText);
       const slug =
         topicTitle
           .toLowerCase()
@@ -1002,7 +1018,7 @@ export async function POST(req: NextRequest) {
           messages: [
             {
               role: 'system',
-              content: `És o NemoAI. Responde de forma direta em português do Brasil usando os dados encontrados na pesquisa abaixo. Cita os links reais das fontes:\n\n${live.text}`,
+              content: `Você é o NemoAI. Responda de forma direta em português do Brasil usando os dados encontrados na busca abaixo. Cite os links reais das fontes:\n\n${live.text}`,
             },
             { role: 'user', content: cleanNoTag },
           ],
@@ -1226,7 +1242,7 @@ export async function POST(req: NextRequest) {
       if (!finalImageUrl) {
         return NextResponse.json({
           reply: `Não consegui processar a imagem agora: ${
-            lastError || 'verifica o saldo ou a chave da API de imagem.'
+            lastError || 'verifique o saldo ou a chave da API de imagem.'
           }`,
           conversationId: currentConvId,
           modelUsed: providerUsed,
@@ -1280,7 +1296,7 @@ export async function POST(req: NextRequest) {
     const apiMessages: ChatMessageItem[] = [
       {
         role: 'system',
-        content: `És o NemoAI. Escreve em português do Brasil, direto e sem enrolação.\n\n# AGORA\n${live.text}`,
+        content: `Você é o NemoAI. Escreve em português do Brasil, direto e sem enrolação.\n\n# AGORA\n${live.text}`,
       },
       ...history,
     ];
@@ -1291,7 +1307,7 @@ export async function POST(req: NextRequest) {
         content: [
           {
             type: 'text',
-            text: cleanNoTag || 'Descreve essa foto em detalhes.',
+            text: cleanNoTag || 'Descreva essa foto em detalhes.',
           },
           { type: 'image_url', image_url: { url: incomingImage } },
         ],
