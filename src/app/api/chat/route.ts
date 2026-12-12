@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import Groq from 'groq-sdk';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { PLANS, PlanId } from '@/lib/plans';
+import { CREATOR_PHOTO_DATA_URL } from '@/lib/creator-photo';
 
 interface ChatMessageItem {
   role: 'system' | 'user' | 'assistant';
@@ -55,7 +56,6 @@ const EXPLICIT_EDIT_BLOCK_REGEX =
 
 /* ---------------- CRIADOR DO NEMOAI ---------------- */
 const CREATOR_NAME = 'Neemias Rocha';
-const CREATOR_PHOTO_PATH = '/criador.png'; // arquivo em public/criador.png
 const CREATOR_QUESTION_REGEX =
   /\bquem\s+(?:[eé]|foi|era)\s+(?:o\s+|a\s+)?(?:seu|teu|sua|tua)\s+(?:criador|criadora|dono|dona|desenvolvedor|desenvolvedora|programador|programadora|autor|pai)\b|\bquem\s+(?:te|lhe|vc|voc[eê])\s+(?:criou|fez|desenvolveu|programou|inventou|construiu|montou)\b|\bquem\s+(?:criou|fez|desenvolveu|programou|inventou|construiu)\s+(?:voc[eê]|vc|o\s+nemo\s?ai|a\s+nemo\s?ai|esse\s+(?:app|site|sistema|chat|ia)|essa\s+ia)(?![a-zA-ZÀ-ÿ])|\bseu\s+criador\b/i;
 
@@ -1091,7 +1091,7 @@ export async function POST(req: NextRequest) {
     /* ---------------- 0. QUEM É O CRIADOR ---------------- */
     if (!incomingImage && !hasFile && CREATOR_QUESTION_REGEX.test(cleanNoTag)) {
       const reply = `Meu criador é ${CREATOR_NAME}, programador e desenvolvedor do NemoAI. Foi ele quem idealizou e programou este projeto.`;
-      const photoUrl = `${req.nextUrl.origin}${CREATOR_PHOTO_PATH}`;
+      const photoUrl = CREATOR_PHOTO_DATA_URL;
       if (currentConvId && sb) {
         try {
           await sb.from('messages').insert({
