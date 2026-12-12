@@ -359,6 +359,96 @@ function guessCodeFileName(lang: string, code: string): string {
   return `codigo-nemoai.${ext[lang.toLowerCase()] || 'txt'}`;
 }
 
+/* ---------- Colorização de código (sem bibliotecas) ---------- */
+const CODE_COLORS = {
+  plain: 'text-zinc-100', // branco
+  keyword: 'text-violet-300', // lilás
+  string: 'text-green-300', // verde
+  number: 'text-orange-300', // laranja
+  func: 'text-sky-300', // azul
+  comment: 'text-zinc-500', // cinza
+} as const;
+type CodeTokenKind = keyof typeof CODE_COLORS;
+
+const CODE_KEYWORDS = new Set(
+  (
+    'const let var function return if else for while do switch case break continue default ' +
+    'import export from as class extends implements interface type enum new delete typeof instanceof ' +
+    'async await try catch finally throw yield of in void static public private protected readonly abstract ' +
+    'super this get set declare namespace module require ' +
+    'def elif lambda pass raise with is not and or global nonlocal except del assert print ' +
+    'fn let mut pub struct impl trait use mod match loop func package go chan defer select range ' +
+    'then fi done esac echo export source sudo npm npx git cd ls'
+  ).split(' ')
+);
+const SQL_KEYWORDS = new Set(
+  (
+    'select from where insert into values update set delete create table alter drop add column index ' +
+    'join left right inner outer on and or not null primary key foreign references unique default ' +
+    'order by group having limit offset as distinct union all in like between exists case when then else end ' +
+    'if begin commit rollback policy using with check grant revoke to enable row level security function returns ' +
+    'returning cascade view trigger'
+  ).split(' ')
+);
+const CODE_CONSTANTS = new Set([
+  'true', 'false', 'null', 'undefined', 'NaN', 'Infinity', 'None', 'True', 'False', 'nil',
+]);
+
+function commentPattern(lang: string): string {
+  const l = lang.toLowerCase();
+  if (['python', 'py', 'bash', 'sh', 'shell', 'zsh', 'yaml', 'yml', 'toml', 'ruby', 'rb', 'env', 'dockerfile', 'makefile'].includes(l))
+    return '#[^\\n]*';
+  if (['sql', 'psql', 'postgres', 'pgsql'].includes(l)) return '--[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/';
+  if (['html', 'xml', 'svg', 'vue'].includes(l)) return '<!--[\\s\\S]*?-->';
+  if (l === 'css' || l === 'scss') return '\\/\\*[\\s\\S]*?\\*\\/';
+  return '\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/';
+}
+
+function tokenizeCode(
+  code: string,
+  lang: string
+): Array<{ text: string; kind: CodeTokenKind }> {
+  const l = lang.toLowerCase();
+  const isSql = ['sql', 'psql', 'postgres', 'pgsql'].includes(l);
+  const isJson = l === 'json' || l === 'jsonc';
+  const re = new RegExp(
+    `(${commentPattern(lang)})|` + // 1 comentário
+      `("(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'|` + "`(?:\\\\.|[^`\\\\])*`)|" + // 2 texto
+      `(\\b\\d[\\d_]*(?:\\.\\d+)?(?:e[+-]?\\d+)?\\b)|` + // 3 número
+      `([A-Za-z_$][\\w$]*)|` + // 4 identificador
+      `([\\s\\S])`, // 5 qualquer outro
+    'g'
+  );
+
+  const out: Array<{ text: string; kind: CodeTokenKind }> = [];
+  const push = (text: string, kind: CodeTokenKind) => {
+    const prev = out[out.length - 1];
+    if (prev && prev.kind === kind) prev.text += text;
+    else out.push({ text, kind });
+  };
+
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(code))) {
+    if (m[1]) push(m[1], 'comment');
+    else if (m[2]) {
+      const isKey = isJson && /^\s*:/.test(code.slice(re.lastIndex, re.lastIndex + 8));
+      push(m[2], isKey ? 'func' : 'string');
+    } else if (m[3]) push(m[3], 'number');
+    else if (m[4]) {
+      const word = m[4];
+      const next = code.slice(re.lastIndex, re.lastIndex + 40);
+      if (CODE_CONSTANTS.has(word)) push(word, 'number');
+      else if (isSql ? SQL_KEYWORDS.has(word.toLowerCase()) : CODE_KEYWORDS.has(word))
+        push(word, 'keyword');
+      else if (/^\s*\(/.test(next) || /^[A-Z][A-Za-z0-9]*$/.test(word) && !/^[A-Z0-9_]+$/.test(word))
+        push(word, 'func');
+      else push(word, 'plain');
+    } else push(m[5], 'plain');
+    if (m[0].length === 0) re.lastIndex++;
+  }
+  return out;
+}
+
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
   const [copied, setCopied] = useState(false);
   const fileName = guessCodeFileName(lang, code);
@@ -406,7 +496,17 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
         </div>
       </div>
       <pre className="overflow-x-auto p-3 text-[12px] leading-relaxed text-zinc-100">
-        <code className="font-mono whitespace-pre">{code}</code>
+        <code className="font-mono whitespace-pre text-zinc-100">
+          {tokenizeCode(code, lang).map((t, i) =>
+            t.kind === 'plain' ? (
+              <React.Fragment key={i}>{t.text}</React.Fragment>
+            ) : (
+              <span key={i} className={CODE_COLORS[t.kind]}>
+                {t.text}
+              </span>
+            )
+          )}
+        </code>
       </pre>
     </div>
   );
