@@ -1116,6 +1116,7 @@ export async function POST(req: NextRequest) {
       .replace(/^\/(buscar|search|sem-busca|nosearch)\b[:\s]*/i, '')
       .trim();
     const cleanNoTag = cleanMessage
+      .replace(/\[Instrução de estilo:[^\]]*\]/gi, '')
       .replace(/\[Imagem anexada:[^\]]*\]/gi, '')
       .trim();
 
@@ -1546,8 +1547,8 @@ ${live.text}
       }
 
       const reply = parsedImage
-        ? `Foto editada: ${cleanNoTag}`
-        : `Imagem gerada: ${cleanNoTag}`;
+        ? 'Pronto! Aqui está a sua foto editada.'
+        : 'Pronto! Aqui está a sua imagem.';
 
       const res = NextResponse.json({
         reply,
