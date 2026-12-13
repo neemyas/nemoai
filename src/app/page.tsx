@@ -1074,6 +1074,7 @@ export default function NemoAIPage() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [loadingKind, setLoadingKind] = useState<'image' | 'video' | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const [model, setModel] = useState(MODELS[0].id);
@@ -1098,6 +1099,7 @@ export default function NemoAIPage() {
 
   useEffect(() => {
     loadingRef.current = loading;
+    if (!loading) setLoadingKind(null);
   }, [loading]);
 
   useEffect(() => {
@@ -2432,6 +2434,18 @@ export default function NemoAIPage() {
     setCurrentConvId(localConvId);
     persistConversations(currentUser.id, updatedConvsBeforeReply);
     setMessages(nextMessages);
+    setLoadingKind(
+      options?.wantsVideoGen || mode === 'Vídeo'
+        ? 'video'
+        : options?.wantsImageGen ||
+            mode === 'Imagem' ||
+            (options?.imageSrc &&
+              /\b(coloc|pon[hg]|adicion|edit|mud|troc|transform|cri[ea]|ger[ae]|fund[oa]|ao lado|lado d|foto|imagem)/i.test(
+                promptText
+              ))
+          ? 'image'
+          : null
+    );
     setLoading(true);
     loadingRef.current = true;
 
@@ -3610,12 +3624,24 @@ export default function NemoAIPage() {
 
             {(loading || transcribing || listeningContinuous) && (
               <div className="flex justify-start">
-                <div className="rounded-2xl bg-zinc-900 border border-zinc-800 px-3.5 py-2 text-xs text-zinc-400">
-                  {transcribing
-                    ? 'Ouvindo e transcrevendo áudio...'
-                    : loading
-                      ? 'Pensando...'
-                      : 'Conversa contínua: ouvindo você falar...'}
+                <div className="rounded-2xl bg-zinc-900 border border-zinc-800 px-3.5 py-2.5 text-xs text-zinc-300 flex items-center gap-2.5">
+                  {(transcribing || loading) && (
+                    <span
+                      aria-hidden="true"
+                      className="inline-block w-4 h-4 rounded-full border-2 border-emerald-500/30 border-t-emerald-400 animate-spin"
+                    />
+                  )}
+                  <span className={loading && loadingKind ? 'animate-pulse' : ''}>
+                    {transcribing
+                      ? 'Ouvindo e transcrevendo áudio...'
+                      : loading
+                        ? loadingKind === 'image'
+                          ? 'Estamos gerando sua imagem... isso pode levar até 1 minuto.'
+                          : loadingKind === 'video'
+                            ? 'Estamos gerando seu vídeo... isso pode levar alguns instantes.'
+                            : 'Pensando...'
+                        : 'Conversa contínua: ouvindo você falar...'}
+                  </span>
                 </div>
               </div>
             )}
