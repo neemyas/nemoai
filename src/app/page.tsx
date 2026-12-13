@@ -122,13 +122,78 @@ const STORAGE_AUTO_VOICE_KEY = 'nemoai_auto_voice_v1';
 const STORAGE_RESPONSE_LENGTH_KEY = 'nemoai_response_length_v1';
 
 const OWNER_PROFILE_CONTEXT = [
-  'Perfil do usuário: Neemias Rocha (apelido Nemo / artista MC NEMINHO), 35 anos, mora em Uberlândia, MG.',
+  'Perfil do utilizador: Neemias Rocha (apelido Nemo / artista MC NEMINHO), 35 anos, mora em Uberlândia, MG.',
   'Formação: Análise e Desenvolvimento de Sistemas e Engenharia de Software.',
-  'Áreas e projetos: desenvolvimento web/mobile/TV (Next.js, React, Android/Kotlin, Roku), streaming (Nemo streaming / NemoSTM Network), produção musical (MC NEMINHO) e gestão de projetos.',
+  'Áreas e projetos: desenvolvimento web, mobile e TV (Next.js, React, Android/Kotlin, Roku), streaming (Nemo streaming / NemoSTM Network), produção musical (MC NEMINHO) e gestão de projetos.',
 ].join(' ');
 
 function isPaidPlan(plan: PlanId): boolean {
   return plan !== 'free';
+}
+
+function NemoLogo({
+  className = '',
+  size = 128,
+}: {
+  className?: string;
+  size?: number;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 256 256"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      className={className}
+      role="img"
+      aria-label="Logo NemoAI"
+    >
+      <defs>
+        <radialGradient id="nemoSplashBg" cx="35%" cy="28%" r="72%">
+          <stop offset="0%" stopColor="#27272a" />
+          <stop offset="65%" stopColor="#09090b" />
+          <stop offset="100%" stopColor="#000000" />
+        </radialGradient>
+        <linearGradient
+          id="nemoSplashFg"
+          x1="72"
+          y1="76"
+          x2="192"
+          y2="180"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stopColor="#ffffff" />
+          <stop offset="60%" stopColor="#f4f4f5" />
+          <stop offset="100%" stopColor="#d4d4d8" />
+        </linearGradient>
+      </defs>
+
+      <circle
+        cx="128"
+        cy="128"
+        r="120"
+        fill="url(#nemoSplashBg)"
+        stroke="#27272a"
+        strokeWidth="3"
+      />
+
+      <path
+        d="M72 178V78H92L144 152V78H164V178H144L92 104V178H72Z"
+        fill="url(#nemoSplashFg)"
+        strokeLinejoin="round"
+      />
+
+      <rect
+        x="176"
+        y="78"
+        width="16"
+        height="48"
+        rx="4"
+        fill="url(#nemoSplashFg)"
+      />
+    </svg>
+  );
 }
 
 function getConvStorageKey(userId: string) {
@@ -428,7 +493,6 @@ function renderInlineFormatting(text: string): React.ReactNode[] {
       );
     }
 
-    // Remove asteriscos residuais isolados que não formam negrito válido
     const cleanedAsterisks = part.replace(/\*+/g, '');
     return <React.Fragment key={idx}>{cleanedAsterisks}</React.Fragment>;
   });
@@ -483,7 +547,6 @@ function FormattedPlainText({ text }: { text: string }) {
               const cleanLine = line.replace(/^#{1,4}\s+/, '').trim();
               if (!cleanLine) return null;
 
-              // Detecta linhas do tipo "[1] https://..." ou "1. Título"
               const sourceLineMatch = cleanLine.match(/^(\[\d+\])\s*(.*)$/);
               if (sourceLineMatch) {
                 return (
@@ -1342,7 +1405,7 @@ export default function NemoAIPage() {
     const Ctor = getSpeechRecognitionConstructor();
     if (!continuousVoice && !Ctor) {
       alert(
-        'Seu navegador não suporta reconhecimento contínuo de voz. Use o Chrome ou Edge.'
+        'O teu navegador não suporta reconhecimento contínuo de voz. Usa o Chrome ou o Edge.'
       );
       return;
     }
@@ -1367,7 +1430,7 @@ export default function NemoAIPage() {
 
   function openPaidFeaturePrompt(featureLabel: string) {
     setQuotaNotice(
-      `Geração de ${featureLabel} está disponível apenas nos planos pagos (a partir do Plus). O plano Free não inclui geração de imagens ou vídeos.`
+      `A geração de ${featureLabel} está disponível apenas nos planos pagos (a partir do Plus). O plano Free não inclui geração de imagens ou vídeos.`
     );
     setPlansModalOpen(true);
   }
@@ -2681,7 +2744,8 @@ export default function NemoAIPage() {
 
   if (!authReady) {
     return (
-      <main className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
+      <main className="min-h-dvh bg-zinc-950 text-zinc-100 flex flex-col items-center justify-center gap-4 p-4">
+        <NemoLogo size={148} className="drop-shadow-2xl" />
         <p className="text-sm text-zinc-400">A carregar o NemoAI...</p>
       </main>
     );
@@ -2694,8 +2758,8 @@ export default function NemoAIPage() {
           onSubmit={handleAuthSubmit}
           className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900 p-6 space-y-4 shadow-xl"
         >
-          <div className="flex items-center gap-2 text-zinc-100">
-            <Bot className="w-5 h-5 text-emerald-400" />
+          <div className="flex items-center gap-2.5 text-zinc-100">
+            <NemoLogo size={32} className="shrink-0" />
             <h1 className="text-base font-semibold">
               {authMode === 'register'
                 ? 'Criar conta — NemoAI'
@@ -3185,7 +3249,7 @@ export default function NemoAIPage() {
             >
               <Menu className="w-5 h-5" />
             </button>
-            <Bot className="w-4 h-4 text-emerald-400 shrink-0" />
+            <NemoLogo size={22} className="shrink-0" />
             <span className="font-semibold text-sm truncate">NemoAI</span>
           </div>
 
@@ -3195,8 +3259,8 @@ export default function NemoAIPage() {
               onClick={handleToggleResponseLength}
               title={
                 responseLength === 'short'
-                  ? 'Respostas CURTAS ativas (clique para respostas longas)'
-                  : 'Respostas LONGAS ativas (clique para respostas curtas)'
+                  ? 'Respostas CURTAS ativas (clica para respostas longas)'
+                  : 'Respostas LONGAS ativas (clica para respostas curtas)'
               }
               aria-label="Alternar tamanho da resposta"
               className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium border transition ${
@@ -3237,7 +3301,7 @@ export default function NemoAIPage() {
               onClick={handleToggleContinuousVoice}
               title={
                 continuousVoice
-                  ? 'Conversa contínua ATIVA (clique para encerrar)'
+                  ? 'Conversa contínua ATIVA (clica para encerrar)'
                   : 'Iniciar conversa contínua por voz'
               }
               aria-label="Alternar conversa contínua"
@@ -3298,7 +3362,7 @@ export default function NemoAIPage() {
           <div className="max-w-3xl mx-auto h-full flex flex-col space-y-4">
             {messages.length === 0 && !loading && !transcribing && (
               <div className="my-auto flex flex-col items-center justify-center text-center text-zinc-400 px-2 py-8 space-y-2.5">
-                <Bot className="w-8 h-8 text-emerald-400" />
+                <NemoLogo size={52} className="mb-1" />
                 <h2 className="text-base font-semibold text-zinc-100">
                   Como posso ajudar hoje?
                 </h2>
@@ -3498,7 +3562,7 @@ export default function NemoAIPage() {
                     ? 'A ouvir e transcrever áudio...'
                     : loading
                       ? 'A pensar...'
-                      : 'Conversa contínua: ouvindo você falar...'}
+                      : 'Conversa contínua: a ouvir-te falar...'}
                 </div>
               </div>
             )}
@@ -3604,7 +3668,7 @@ export default function NemoAIPage() {
               placeholder={
                 continuousVoice
                   ? listeningContinuous
-                    ? 'Conversa contínua ativa: fale agora...'
+                    ? 'Conversa contínua ativa: fala agora...'
                     : 'Conversa contínua ativa...'
                   : recording
                     ? 'A gravar áudio... toca no quadrado para enviar'
