@@ -162,7 +162,7 @@ async function checkAndConsumeQuota(
   if (isUnlimitedUser(email)) {
     return {
       allowed: true,
-      planId: 'pro' as PlanId,
+      planId: 'ultra' as PlanId,
       nextImagesToday: cookieUsage.imagesToday,
       nextVideosToday: cookieUsage.videosToday,
       today,
@@ -203,8 +203,8 @@ async function checkAndConsumeQuota(
   }
 
   const planCfg = PLANS[planId] || PLANS.free;
-  const maxImages = planId === 'free' ? 3 : planCfg.imagesPerDay;
-  const maxVideos = planId === 'free' ? 0 : planCfg.videosPerDay;
+  const maxImages = planCfg.imagesPerDay;
+  const maxVideos = planCfg.videosPerDay;
   const imagesToday = Math.max(dbImages, cookieUsage.imagesToday);
   const videosToday = Math.max(dbVideos, cookieUsage.videosToday);
 
@@ -212,7 +212,10 @@ async function checkAndConsumeQuota(
     return {
       allowed: false,
       planId,
-      reason: `Suas ${maxImages} imagens diárias do plano ${planCfg.name} esgotaram hoje.`,
+      reason:
+        maxImages === 0
+          ? `A geração e edição de imagens por IA estão disponíveis nos planos pagos (Plus, Pro e Ultra). Faça upgrade para usar.`
+          : `Suas ${maxImages} imagens diárias do plano ${planCfg.name} esgotaram hoje.`,
       nextImagesToday: imagesToday,
       nextVideosToday: videosToday,
       today,
@@ -224,7 +227,7 @@ async function checkAndConsumeQuota(
       planId,
       reason:
         maxVideos === 0
-          ? 'A geração de vídeos está disponível a partir do plano NemoAI Pro.'
+          ? 'A geração diária de vídeos não está incluída no seu plano atual.'
           : `Seus ${maxVideos} vídeos diários do plano ${planCfg.name} esgotaram hoje.`,
       nextImagesToday: imagesToday,
       nextVideosToday: videosToday,
@@ -841,7 +844,7 @@ async function searchRealWeb(
   }
 }
 
-/* ---------------- PROVEDORES DE IMAGEM E EDIÇÃO ---------------- */
+/* ---------------- PROVEDOR EXCLUSIVO DE IMAGEM E EDIÇÃO: OPENAI ---------------- */
 async function generateOpenAiImage(
   prompt: string,
   parsedImage?: { buf: Buffer; mimeType: string } | null
@@ -849,15 +852,13 @@ async function generateOpenAiImage(
   dataUrl?: string;
   modelUsed: string;
   error?: string;
-  billingOrQuotaError?: boolean;
 }> {
   const apiKey = process.env.OPENAI_API_KEY?.trim();
   const modelName = process.env.OPENAI_IMAGE_MODEL?.trim() || 'gpt-image-1';
   if (!apiKey) {
     return {
       modelUsed: `openai:${modelName}`,
-      error: 'OPENAI_API_KEY ausente.',
-      billingOrQuotaError: true,
+      error: 'OPENAI_API_KEY não configurada na Vercel.',
     };
   }
 
@@ -891,15 +892,9 @@ async function generateOpenAiImage(
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
-        const msg = data?.error?.message || `Erro OpenAI edit (${resp.status})`;
-        const isBilling =
-          resp.status === 402 ||
-          resp.status === 429 ||
-          /quota|billing|credit|insufficient/i.test(msg);
         return {
           modelUsed: `openai:${modelName}`,
-          error: msg,
-          billingOrQuotaError: isBilling,
+          error: data?.error?.message || `Erro OpenAI edit (${resp.status})`,
         };
       }
       const item = data?.data?.[0];
@@ -912,7 +907,10 @@ async function generateOpenAiImage(
       if (item?.url) {
         return { dataUrl: item.url, modelUsed: `openai:${modelName}` };
       }
-      return { modelUsed: `openai:${modelName}`, error: 'OpenAI sem imagem.' };
+      return {
+        modelUsed: `openai:${modelName}`,
+        error: 'OpenAI não retornou imagem editada.',
+      };
     }
 
     const resp = await fetch('https://api.openai.com/v1/images/generations', {
@@ -921,7 +919,7 @@ async function generateOpenAiImage(
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
       },
-      signal: AbortSignal.timeout(25_000),
+      signal: AbortSignal.timeout(35_000),
       body: JSON.stringify({
         model: modelName,
         prompt,
@@ -931,15 +929,9 @@ async function generateOpenAiImage(
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
-      const msg = data?.error?.message || `Erro OpenAI (${resp.status})`;
-      const isBilling =
-        resp.status === 402 ||
-        resp.status === 429 ||
-        /quota|billing|credit|insufficient/i.test(msg);
       return {
         modelUsed: `openai:${modelName}`,
-        error: msg,
-        billingOrQuotaError: isBilling,
+        error: data?.error?.message || `Erro OpenAI (${resp.status})`,
       };
     }
     const item = data?.data?.[0];
@@ -952,216 +944,14 @@ async function generateOpenAiImage(
     if (item?.url) {
       return { dataUrl: item.url, modelUsed: `openai:${modelName}` };
     }
-    return { modelUsed: `openai:${modelName}`, error: 'OpenAI sem imagem.' };
+    return {
+      modelUsed: `openai:${modelName}`,
+      error: 'OpenAI não retornou imagem.',
+    };
   } catch (err: unknown) {
     return {
       modelUsed: `openai:${modelName}`,
-      error: err instanceof Error ? err.message : 'Erro OpenAI.',
-    };
-  }
-}
-
-async function generateGeminiImage(
-  prompt: string,
-  parsedImage: { base64: string; mimeType: string }
-): Promise<{
-  dataUrl?: string;
-  modelUsed: string;
-  error?: string;
-  quotaError?: boolean;
-}> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  const modelName =
-    process.env.GEMINI_IMAGE_MODEL?.trim() || 'gemini-2.5-flash-image';
-  const modelUsed = `gemini:${modelName}`;
-  if (!apiKey) {
-    return { modelUsed, error: 'GEMINI_API_KEY ausente.', quotaError: true };
-  }
-
-  try {
-    const resp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        modelName
-      )}:generateContent`,
-      {
-        method: 'POST',
-        headers: {
-          'x-goog-api-key': apiKey,
-          'Content-Type': 'application/json',
-        },
-        signal: AbortSignal.timeout(45_000),
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: prompt },
-                {
-                  inline_data: {
-                    mime_type: parsedImage.mimeType,
-                    data: parsedImage.base64,
-                  },
-                },
-              ],
-            },
-          ],
-          generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
-        }),
-      }
-    );
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      const msg = data?.error?.message || `Erro Gemini (${resp.status})`;
-      const isQuota =
-        resp.status === 429 ||
-        /quota|limit:\s*0|rate-limits|billing/i.test(msg);
-      return { modelUsed, error: msg, quotaError: isQuota };
-    }
-    const parts: Array<{
-      inlineData?: { mimeType?: string; data?: string };
-      inline_data?: { mime_type?: string; data?: string };
-    }> = data?.candidates?.[0]?.content?.parts || [];
-    for (const part of parts) {
-      const inline = part.inlineData || part.inline_data;
-      if (inline?.data) {
-        const mime =
-          (part.inlineData?.mimeType || part.inline_data?.mime_type) ||
-          'image/png';
-        return { dataUrl: `data:${mime};base64,${inline.data}`, modelUsed };
-      }
-    }
-    const reason =
-      data?.promptFeedback?.blockReason ||
-      data?.candidates?.[0]?.finishReason ||
-      'sem imagem na resposta';
-    return { modelUsed, error: `Gemini não devolveu imagem (${reason}).` };
-  } catch (err: unknown) {
-    return {
-      modelUsed,
-      error: err instanceof Error ? err.message : 'Erro Gemini.',
-    };
-  }
-}
-
-async function generateCloudflareFluxImage(
-  prompt: string
-): Promise<{ dataUrl?: string; error?: string }> {
-  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
-  const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
-  if (!accountId || !apiToken) return { error: 'Cloudflare não configurado.' };
-
-  try {
-    const resp = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/black-forest-labs/flux-1-schnell`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiToken}`,
-          'Content-Type': 'application/json',
-        },
-        signal: AbortSignal.timeout(20_000),
-        body: JSON.stringify({ prompt, steps: 6 }),
-      }
-    );
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || !data?.success) {
-      return {
-        error: data?.errors?.[0]?.message || `Erro Cloudflare (${resp.status})`,
-      };
-    }
-    if (data?.result?.image) {
-      return { dataUrl: `data:image/jpeg;base64,${data.result.image}` };
-    }
-    return { error: 'Cloudflare sem imagem.' };
-  } catch (err: unknown) {
-    return { error: err instanceof Error ? err.message : 'Erro Cloudflare.' };
-  }
-}
-
-async function generateAiHordeImage(
-  prompt: string,
-  options: { nsfw: boolean; incomingBase64?: string | null }
-): Promise<{ dataUrl?: string; modelUsed: string; error?: string }> {
-  const apiKey = process.env.AI_HORDE_API_KEY?.trim() || '0000000000';
-  const modelName = 'Realistic Vision';
-  try {
-    const submitResp = await fetch(
-      'https://aihorde.net/api/v2/generate/async',
-      {
-        method: 'POST',
-        headers: {
-          apikey: apiKey,
-          'Client-Agent': 'NemoAI:1.0:nemoai-two.vercel.app',
-          'Content-Type': 'application/json',
-        },
-        signal: AbortSignal.timeout(10_000),
-        body: JSON.stringify({
-          prompt: `${prompt}, photorealistic, sharp focus, natural lighting ### blurry, deformed, cartoon, anime, watermark`,
-          nsfw: options.nsfw,
-          censor_nsfw: !options.nsfw,
-          r2: true,
-          models: [modelName],
-          params: {
-            sampler_name: 'k_euler_a',
-            cfg_scale: 7,
-            steps: 20,
-            width: 512,
-            height: 512,
-            n: 1,
-            ...(options.incomingBase64 ? { denoising_strength: 0.42 } : {}),
-          },
-          ...(options.incomingBase64
-            ? {
-                source_image: options.incomingBase64,
-                source_processing: 'img2img',
-              }
-            : {}),
-        }),
-      }
-    );
-    const sub = await submitResp.json().catch(() => ({}));
-    if (!submitResp.ok || !sub?.id) {
-      return {
-        modelUsed: `aihorde:${modelName}`,
-        error: sub?.message || 'Fila do AI Horde indisponível.',
-      };
-    }
-    const started = Date.now();
-    const maxWaitMs = options.incomingBase64 ? 35_000 : 22_000;
-    while (Date.now() - started < maxWaitMs) {
-      await new Promise((r) => setTimeout(r, 2500));
-      const chk = await fetch(
-        `https://aihorde.net/api/v2/generate/check/${sub.id}`,
-        { headers: { 'Client-Agent': 'NemoAI:1.0:nemoai-two.vercel.app' } }
-      ).then((r) => r.json().catch(() => ({})));
-      if (chk?.done) {
-        const st = await fetch(
-          `https://aihorde.net/api/v2/generate/status/${sub.id}`,
-          { headers: { 'Client-Agent': 'NemoAI:1.0:nemoai-two.vercel.app' } }
-        ).then((r) => r.json().catch(() => ({})));
-        const img = st?.generations?.[0]?.img;
-        if (typeof img === 'string') {
-          if (img.startsWith('http')) {
-            const f = await fetch(img);
-            const buf = Buffer.from(await f.arrayBuffer());
-            return {
-              dataUrl: `data:${f.headers.get('content-type') || 'image/webp'};base64,${buf.toString('base64')}`,
-              modelUsed: `aihorde:${modelName}`,
-            };
-          }
-          return {
-            dataUrl: img.startsWith('data:')
-              ? img
-              : `data:image/webp;base64,${img}`,
-            modelUsed: `aihorde:${modelName}`,
-          };
-        }
-      }
-    }
-    return { modelUsed: `aihorde:${modelName}`, error: 'Fila AI Horde cheia.' };
-  } catch (err: unknown) {
-    return {
-      modelUsed: `aihorde:${modelName}`,
-      error: err instanceof Error ? err.message : 'Erro AI Horde.',
+      error: err instanceof Error ? err.message : 'Erro na requisição OpenAI.',
     };
   }
 }
@@ -1575,7 +1365,7 @@ ${live.text}
       });
     }
 
-    /* ---------------- 4. IMAGENS ---------------- */
+    /* ---------------- 4. IMAGENS E EDIÇÃO (EXCLUSIVO OPENAI) ---------------- */
     const wantsPhotoEdit =
       Boolean(incomingImage) &&
       (mode === 'Imagem' ||
@@ -1636,21 +1426,6 @@ ${live.text}
               modelUsed: 'tavily-real-photo',
             });
           }
-
-          if (live.sources.length > 0) {
-            const reply = `Não consegui carregar o arquivo direto da foto de ${plan.correctedSubject} aqui, mas estas páginas oficiais têm fotos reais:\n${live.sources
-              .slice(0, 4)
-              .map((s) => `- [${s.title}](${s.url})`)
-              .join('\n')}`;
-            return NextResponse.json({
-              reply,
-              topicTitle: buildTopicTitle(plan.correctedSubject, reply),
-              usedSearch: live.usedSearch,
-              sources: live.sources,
-              conversationId: currentConvId,
-              modelUsed: 'tavily-real-photo',
-            });
-          }
         }
       }
 
@@ -1694,82 +1469,18 @@ ${live.text}
         promptEn = plan.englishPrompt;
       }
 
-      let finalImageUrl: string | undefined;
-      let providerUsed = 'cf-flux-1-schnell';
-      let lastError: string | undefined;
+      const oaResult = await generateOpenAiImage(
+        promptEn,
+        parsedImage ? { buf: parsedImage.buf, mimeType: parsedImage.mimeType } : null
+      );
 
-      if (parsedImage) {
-        const startedAt = Date.now();
-        const errors: string[] = [];
-
-        const gem = await generateGeminiImage(promptEn, parsedImage);
-        providerUsed = gem.modelUsed;
-        if (gem.dataUrl) {
-          finalImageUrl = gem.dataUrl;
-        } else if (gem.error && !gem.quotaError) {
-          errors.push(gem.error);
-        }
-
-        if (!finalImageUrl && Date.now() - startedAt < 25_000) {
-          const oaEdit = await generateOpenAiImage(promptEn, parsedImage);
-          providerUsed = oaEdit.modelUsed;
-          if (oaEdit.dataUrl) {
-            finalImageUrl = oaEdit.dataUrl;
-          } else if (oaEdit.error && !oaEdit.billingOrQuotaError) {
-            errors.push(oaEdit.error);
-          }
-        }
-
-        if (!finalImageUrl && Date.now() - startedAt < 25_000) {
-          const hordeEdit = await generateAiHordeImage(promptEn, {
-            nsfw: false,
-            incomingBase64: parsedImage.base64,
-          });
-          providerUsed = hordeEdit.modelUsed;
-          if (hordeEdit.dataUrl) {
-            finalImageUrl = hordeEdit.dataUrl;
-          } else if (hordeEdit.error) {
-            errors.push(hordeEdit.error);
-          }
-        }
-
-        if (!finalImageUrl) {
-          lastError = errors.length
-            ? errors.join(' | ')
-            : 'os servidores de edição estão indisponíveis ou sem cota no momento.';
-        }
-      } else if (!parsedImage && !nsfwNeeded) {
-        const cf = await generateCloudflareFluxImage(promptEn);
-        providerUsed = 'cf-flux-1-schnell';
-        if (cf.dataUrl) {
-          finalImageUrl = cf.dataUrl;
-        } else {
-          lastError = cf.error;
-          const horde = await generateAiHordeImage(promptEn, {
-            nsfw: false,
-            incomingBase64: null,
-          });
-          providerUsed = horde.modelUsed;
-          if (horde.dataUrl) finalImageUrl = horde.dataUrl;
-          else lastError = horde.error || lastError;
-        }
-      } else {
-        const hordeNsfw = await generateAiHordeImage(promptEn, {
-          nsfw: true,
-          incomingBase64: null,
-        });
-        providerUsed = hordeNsfw.modelUsed;
-        if (hordeNsfw.dataUrl) finalImageUrl = hordeNsfw.dataUrl;
-        else lastError = hordeNsfw.error;
-      }
-
-      if (!finalImageUrl) {
+      if (!oaResult.dataUrl) {
         return NextResponse.json({
           reply: `Não consegui processar a imagem agora: ${
-            lastError || 'tente novamente em instantes.'
+            oaResult.error || 'tente novamente em instantes.'
           }`,
           conversationId: currentConvId,
-          modelUsed: providerUsed,
+          modelUsed: oaResult.modelUsed,
         });
       }
 
@@ -1780,10 +1491,10 @@ ${live.text}
       const res = NextResponse.json({
         reply,
         topicTitle: buildTopicTitle(cleanNoTag, reply),
-        imageUrl: finalImageUrl,
-        downloadUrl: finalImageUrl,
+        imageUrl: oaResult.dataUrl,
+        downloadUrl: oaResult.dataUrl,
         conversationId: currentConvId,
-        modelUsed: providerUsed,
+        modelUsed: oaResult.modelUsed,
       });
       if (!isUnlimitedUser(userEmail)) {
         writeCookieQuota(
