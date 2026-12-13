@@ -131,75 +131,38 @@ function isPaidPlan(plan: PlanId): boolean {
   return plan !== 'free';
 }
 
-function NemoLogo({
+function AppLogoIcon({
+  size = 24,
   className = '',
-  size = 128,
+  splash = false,
 }: {
-  className?: string;
   size?: number;
+  className?: string;
+  splash?: boolean;
 }) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  if (imgFailed) {
+    return (
+      <span
+        style={{ width: size, height: size }}
+        className={`inline-flex items-center justify-center rounded-full bg-zinc-950 border border-zinc-800 text-xs font-bold text-white shrink-0 ${className}`}
+      >
+        N
+      </span>
+    );
+  }
+
   return (
-    <svg
+    <img
+      src="/logo.png"
+      alt="Logo NemoAI"
       width={size}
       height={size}
-      viewBox="0 0 256 256"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      className={className}
-      role="img"
-      aria-label="Logo NemoAI"
-    >
-      <defs>
-        <linearGradient
-          id="nemoFadeSlash"
-          x1="108"
-          y1="96"
-          x2="186"
-          y2="176"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.95" />
-          <stop offset="55%" stopColor="#ffffff" stopOpacity="0.45" />
-          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
-        </linearGradient>
-        <linearGradient
-          id="nemoFadeBar"
-          x1="176"
-          y1="82"
-          x2="176"
-          y2="132"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.95" />
-          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
-        </linearGradient>
-      </defs>
-
-      <circle cx="128" cy="128" r="120" fill="#09090b" />
-
-      {/* Letra N limpa e nítida */}
-      <path
-        d="M70 174V82H90L144 156V82H162V174H142L88 100V174H70Z"
-        fill="#ffffff"
-        strokeLinejoin="round"
-      />
-
-      {/* Traço diagonal em degradê branco que desvanece */}
-      <path
-        d="M112 96L186 170L174 182L100 108L112 96Z"
-        fill="url(#nemoFadeSlash)"
-      />
-
-      {/* Barra vertical direita em degradê branco */}
-      <rect
-        x="172"
-        y="82"
-        width="14"
-        height="48"
-        rx="3"
-        fill="url(#nemoFadeBar)"
-      />
-    </svg>
+      style={{ width: size, height: size }}
+      onError={() => setImgFailed(true)}
+      className={`${splash ? 'object-contain' : 'rounded-full object-cover'} shrink-0 ${className}`}
+    />
   );
 }
 
@@ -804,7 +767,7 @@ function tokenizeCode(
           ? SQL_KEYWORDS.has(word.toLowerCase())
           : CODE_KEYWORDS.has(word)
       ) {
-        push(word, 'func');
+        push(word, 'keyword');
       } else if (isCall || isPascal) {
         push(word, 'func');
       } else {
@@ -2674,7 +2637,6 @@ export default function NemoAIPage() {
 
     unlockSpeechSynthesis();
     const currentFile = attachedFile;
-    const activeMode = mode;
     setInput('');
     setAttachedFile(null);
     if (mode === 'Imagem' || mode === 'Vídeo') {
@@ -2753,8 +2715,8 @@ export default function NemoAIPage() {
 
   if (!authReady) {
     return (
-      <main className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
-        <NemoLogo size={160} />
+      <main className="min-h-dvh bg-white text-zinc-900 flex items-center justify-center p-4">
+        <AppLogoIcon size={160} splash />
       </main>
     );
   }
@@ -2767,7 +2729,7 @@ export default function NemoAIPage() {
           className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900 p-6 space-y-4 shadow-xl"
         >
           <div className="flex items-center gap-2.5 text-zinc-100">
-            <NemoLogo size={32} className="shrink-0" />
+            <AppLogoIcon size={32} />
             <h1 className="text-base font-semibold">
               {authMode === 'register'
                 ? 'Criar conta — NemoAI'
@@ -3257,7 +3219,7 @@ export default function NemoAIPage() {
             >
               <Menu className="w-5 h-5" />
             </button>
-            <NemoLogo size={22} className="shrink-0" />
+            <AppLogoIcon size={22} />
             <span className="font-semibold text-sm truncate">NemoAI</span>
           </div>
 
@@ -3676,7 +3638,7 @@ export default function NemoAIPage() {
                       ? 'Descreva a imagem ou edição desejada...'
                       : mode === 'Vídeo'
                         ? 'Descreva o vídeo que deseja gerar...'
-                        : 'Escreva, anexe uma foto ou grave um áudio...'
+                        : 'Escreve, anexa uma foto ou grave um áudio...'
               }
               className="flex-1 min-w-0 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-emerald-400"
             />
