@@ -3210,7 +3210,7 @@ export default function NemoAIPage() {
 
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
         <header className="h-12 shrink-0 border-b border-zinc-800 bg-zinc-950/95 backdrop-blur px-2.5 sm:px-4 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
@@ -3220,7 +3220,9 @@ export default function NemoAIPage() {
               <Menu className="w-5 h-5" />
             </button>
             <AppLogoIcon size={22} />
-            <span className="font-semibold text-sm truncate">NemoAI</span>
+            <span className="font-semibold text-sm whitespace-nowrap">
+              NemoAI
+            </span>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
