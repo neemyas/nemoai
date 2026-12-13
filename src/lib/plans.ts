@@ -7,6 +7,8 @@ export interface PlanConfig {
   price: number;
   priceLabel: string;
   description: string;
+  imagesPerDay: number;
+  videosPerDay: number;
   dailyImages: number;
   dailyVideos: number;
   monthlyVideos?: number;
@@ -21,6 +23,8 @@ export const PLANS: Record<PlanId, PlanConfig> = {
     price: 0,
     priceLabel: 'R$ 0,00',
     description: 'Para testar o NemoAI no dia a dia.',
+    imagesPerDay: 0,
+    videosPerDay: 0,
     dailyImages: 0,
     dailyVideos: 0,
     features: [
@@ -35,6 +39,8 @@ export const PLANS: Record<PlanId, PlanConfig> = {
     price: 9.9,
     priceLabel: 'R$ 9,90/mês',
     description: 'Imagens em alta definição com download.',
+    imagesPerDay: 20,
+    videosPerDay: 0,
     dailyImages: 20,
     dailyVideos: 0,
     features: [
@@ -50,6 +56,8 @@ export const PLANS: Record<PlanId, PlanConfig> = {
     price: 19.9,
     priceLabel: 'R$ 19,90/mês',
     description: 'Alto volume de imagens em HD e raciocínio avançado.',
+    imagesPerDay: 50,
+    videosPerDay: 0,
     dailyImages: 50,
     dailyVideos: 0,
     highlight: true,
@@ -66,6 +74,8 @@ export const PLANS: Record<PlanId, PlanConfig> = {
     price: 49.9,
     priceLabel: 'R$ 49,90/mês',
     description: 'Capacidade máxima para criadores e uso intenso.',
+    imagesPerDay: 150,
+    videosPerDay: 0,
     dailyImages: 150,
     dailyVideos: 0,
     monthlyVideos: 2,
