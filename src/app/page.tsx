@@ -146,7 +146,7 @@ function AppLogoIcon({
     return (
       <span
         style={{ width: size, height: size }}
-        className={`inline-flex items-center justify-center rounded-full bg-zinc-950 border border-zinc-800 text-xs font-bold text-white shrink-0 ${className}`}
+        className={`inline-flex items-center justify-center text-xs font-bold text-white shrink-0 ${className}`}
       >
         N
       </span>
@@ -161,7 +161,7 @@ function AppLogoIcon({
       height={size}
       style={{ width: size, height: size }}
       onError={() => setImgFailed(true)}
-      className={`${splash ? 'object-contain' : 'rounded-full object-cover'} shrink-0 ${className}`}
+      className={`object-contain shrink-0 ${splash ? '' : ''} ${className}`}
     />
   );
 }
