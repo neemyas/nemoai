@@ -94,7 +94,7 @@ interface SpeechRecognitionInstance {
   continuous: boolean;
   interimResults: boolean;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: (() => void) | null;
+  onerror: ((event?: unknown) => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
@@ -141,10 +141,75 @@ function cleanTextForSpeech(raw: string): string {
     .trim();
 }
 
+function pickMalePortugueseVoice(
+  voices: SpeechSynthesisVoice[]
+): { voice: SpeechSynthesisVoice | null; pitch: number } {
+  const ptVoices = voices.filter((v) =>
+    v.lang.toLowerCase().startsWith('pt')
+  );
+  const pool = ptVoices.length > 0 ? ptVoices : voices;
+
+  const maleKeywords = [
+    'daniel',
+    'felipe',
+    'ricardo',
+    'mateus',
+    'lucas',
+    'bruno',
+    'pedro',
+    'rafael',
+    'joao',
+    'joão',
+    'male',
+    'masculino',
+    'homem',
+    'man',
+  ];
+
+  const femaleKeywords = [
+    'francisca',
+    'maria',
+    'luciana',
+    'camila',
+    'vitoria',
+    'vitória',
+    'helena',
+    'fernanda',
+    'female',
+    'feminino',
+    'mulher',
+    'woman',
+  ];
+
+  const scored = pool
+    .map((v) => {
+      const hay = `${v.name} ${v.voiceURI}`.toLowerCase();
+      let score = 0;
+      if (v.lang.toLowerCase() === 'pt-br') score += 5;
+      else if (v.lang.toLowerCase().startsWith('pt')) score += 3;
+
+      if (maleKeywords.some((k) => hay.includes(k))) score += 20;
+      if (femaleKeywords.some((k) => hay.includes(k))) score -= 20;
+      if (v.localService) score += 2;
+
+      return { voice: v, score };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  const best = scored[0]?.voice || null;
+  const bestScore = scored[0]?.score ?? 0;
+
+  return {
+    voice: best,
+    pitch: bestScore >= 15 ? 0.96 : 0.86,
+  };
+}
+
 function unlockSpeechSynthesis(): void {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {
-    const warmUp = new SpeechSynthesisUtterance('');
+    window.speechSynthesis.getVoices();
+    const warmUp = new SpeechSynthesisUtterance(' ');
     warmUp.lang = 'pt-BR';
     warmUp.volume = 0;
     window.speechSynthesis.speak(warmUp);
@@ -848,11 +913,11 @@ export default function NemoAIPage() {
   const [memoryNotes, setMemoryNotes] = useState<string[]>([]);
   const [attachedFile, setAttachedFile] = useState<AttachedFile | null>(null);
 
-  // Estados de resposta por áudio e conversa contínua
   const [autoVoice, setAutoVoice] = useState<boolean>(false);
   const [continuousVoice, setContinuousVoice] = useState<boolean>(false);
   const [speakingIndex, setSpeakingIndex] = useState<number | null>(null);
   const [listeningContinuous, setListeningContinuous] = useState<boolean>(false);
+  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
 
   const continuousVoiceRef = useRef<boolean>(false);
   const loadingRef = useRef<boolean>(false);
@@ -861,6 +926,7 @@ export default function NemoAIPage() {
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const spokenMsgKeyRef = useRef<string>('');
+  const sendingTranscriptRef = useRef<boolean>(false);
 
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
@@ -893,6 +959,23 @@ export default function NemoAIPage() {
     transcribingRef.current = transcribing;
   }, [transcribing]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const syncVoices = () => {
+      try {
+        const list = window.speechSynthesis.getVoices() || [];
+        if (list.length > 0) {
+          setAvailableVoices(list);
+        }
+      } catch {}
+    };
+    syncVoices();
+    window.speechSynthesis.addEventListener('voiceschanged', syncVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener('voiceschanged', syncVoices);
+    };
+  }, []);
+
   const stopContinuousRecognition = useCallback(() => {
     if (restartTimerRef.current) {
       clearTimeout(restartTimerRef.current);
@@ -903,7 +986,7 @@ export default function NemoAIPage() {
         recognitionRef.current.onresult = null;
         recognitionRef.current.onerror = null;
         recognitionRef.current.onend = null;
-        recognitionRef.current.stop();
+        recognitionRef.current.abort();
       } catch {}
       recognitionRef.current = null;
     }
@@ -920,12 +1003,64 @@ export default function NemoAIPage() {
     setSpeakingIndex(null);
   }, []);
 
+  const speakMessageText = useCallback(
+    (rawText: string, msgIndex: number | null = null) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+      const cleaned = cleanTextForSpeech(rawText);
+      if (!cleaned) return;
+
+      stopContinuousRecognition();
+      try {
+        window.speechSynthesis.cancel();
+      } catch {}
+
+      const voicesNow =
+        availableVoices.length > 0
+          ? availableVoices
+          : window.speechSynthesis.getVoices() || [];
+      const { voice, pitch } = pickMalePortugueseVoice(voicesNow);
+
+      const utterance = new SpeechSynthesisUtterance(cleaned);
+      utterance.lang = 'pt-BR';
+      utterance.rate = 1.12;
+      utterance.pitch = pitch;
+      if (voice) utterance.voice = voice;
+
+      speakingRef.current = true;
+      setSpeakingIndex(msgIndex);
+
+      let finished = false;
+      const finishSpeech = () => {
+        if (finished) return;
+        finished = true;
+        speakingRef.current = false;
+        setSpeakingIndex(null);
+        if (continuousVoiceRef.current) {
+          restartTimerRef.current = setTimeout(() => {
+            startContinuousRecognition();
+          }, 300);
+        }
+      };
+
+      utterance.onend = finishSpeech;
+      utterance.onerror = finishSpeech;
+
+      try {
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        finishSpeech();
+      }
+    },
+    [availableVoices, stopContinuousRecognition]
+  );
+
   const startContinuousRecognition = useCallback(() => {
     if (
       !continuousVoiceRef.current ||
       loadingRef.current ||
       transcribingRef.current ||
-      speakingRef.current
+      speakingRef.current ||
+      sendingTranscriptRef.current
     ) {
       return;
     }
@@ -953,20 +1088,15 @@ export default function NemoAIPage() {
     rec.continuous = false;
     rec.interimResults = false;
 
+    let capturedText = '';
+
     rec.onresult = (ev: SpeechRecognitionEventLike) => {
-      let transcript = '';
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         const res = ev.results[i];
         if (res?.[0]?.transcript) {
-          transcript += `${res[0].transcript} `;
+          capturedText += `${res[0].transcript} `;
         }
       }
-      const cleanTranscript = transcript.trim();
-      if (!cleanTranscript) return;
-
-      stopContinuousRecognition();
-      setInput('');
-      void sendPromptDirectly(cleanTranscript, `🎤 ${cleanTranscript}`);
     };
 
     rec.onerror = () => {
@@ -976,11 +1106,27 @@ export default function NemoAIPage() {
     rec.onend = () => {
       setListeningContinuous(false);
       recognitionRef.current = null;
+
+      const cleanTranscript = capturedText.trim();
+      capturedText = '';
+
+      if (cleanTranscript && !sendingTranscriptRef.current) {
+        sendingTranscriptRef.current = true;
+        setInput('');
+        void sendPromptDirectly(cleanTranscript, `🎤 ${cleanTranscript}`).finally(
+          () => {
+            sendingTranscriptRef.current = false;
+          }
+        );
+        return;
+      }
+
       if (
         continuousVoiceRef.current &&
         !loadingRef.current &&
         !transcribingRef.current &&
-        !speakingRef.current
+        !speakingRef.current &&
+        !sendingTranscriptRef.current
       ) {
         restartTimerRef.current = setTimeout(() => {
           startContinuousRecognition();
@@ -994,55 +1140,13 @@ export default function NemoAIPage() {
       setListeningContinuous(true);
     } catch {
       setListeningContinuous(false);
+      if (continuousVoiceRef.current) {
+        restartTimerRef.current = setTimeout(() => {
+          startContinuousRecognition();
+        }, 600);
+      }
     }
   }, [stopContinuousRecognition]);
-
-  const speakMessageText = useCallback(
-    (rawText: string, msgIndex: number | null = null) => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-      const cleaned = cleanTextForSpeech(rawText);
-      if (!cleaned) return;
-
-      stopContinuousRecognition();
-      try {
-        window.speechSynthesis.cancel();
-      } catch {}
-
-      const utterance = new SpeechSynthesisUtterance(cleaned);
-      utterance.lang = 'pt-BR';
-      utterance.rate = 1;
-      utterance.pitch = 1;
-
-      const voices = window.speechSynthesis.getVoices();
-      const ptVoice = voices.find((v) =>
-        v.lang.toLowerCase().startsWith('pt')
-      );
-      if (ptVoice) utterance.voice = ptVoice;
-
-      speakingRef.current = true;
-      setSpeakingIndex(msgIndex);
-
-      const finishSpeech = () => {
-        speakingRef.current = false;
-        setSpeakingIndex(null);
-        if (continuousVoiceRef.current) {
-          restartTimerRef.current = setTimeout(() => {
-            startContinuousRecognition();
-          }, 350);
-        }
-      };
-
-      utterance.onend = finishSpeech;
-      utterance.onerror = finishSpeech;
-
-      try {
-        window.speechSynthesis.speak(utterance);
-      } catch {
-        finishSpeech();
-      }
-    },
-    [stopContinuousRecognition, startContinuousRecognition]
-  );
 
   function handleToggleAutoVoice() {
     const next = !autoVoice;
@@ -1078,6 +1182,7 @@ export default function NemoAIPage() {
       } catch {}
       startContinuousRecognition();
     } else {
+      sendingTranscriptRef.current = false;
       stopContinuousRecognition();
       stopSpeech();
     }
@@ -2136,13 +2241,16 @@ export default function NemoAIPage() {
       }
 
       const msgKey = `${finalMessages.length - 1}:${replyText.slice(0, 40)}`;
-      if ((autoVoice || continuousVoiceRef.current) && spokenMsgKeyRef.current !== msgKey) {
+      if (
+        (autoVoice || continuousVoiceRef.current) &&
+        spokenMsgKeyRef.current !== msgKey
+      ) {
         spokenMsgKeyRef.current = msgKey;
         speakMessageText(replyText, finalMessages.length - 1);
       } else if (continuousVoiceRef.current) {
         restartTimerRef.current = setTimeout(() => {
           startContinuousRecognition();
-        }, 350);
+        }, 300);
       }
     } catch {
       const fallbackMessages: Message[] = [
