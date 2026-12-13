@@ -941,6 +941,7 @@ export default function NemoAIPage() {
   const [listeningContinuous, setListeningContinuous] = useState<boolean>(false);
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
 
+  const initializedUserIdRef = useRef<string | null>(null);
   const continuousVoiceRef = useRef<boolean>(false);
   const loadingRef = useRef<boolean>(false);
   const transcribingRef = useRef<boolean>(false);
@@ -1287,7 +1288,8 @@ export default function NemoAIPage() {
   );
 
   function handleToggleResponseLength() {
-    const next: ResponseLengthMode = responseLength === 'short' ? 'long' : 'short';
+    const next: ResponseLengthMode =
+      responseLength === 'short' ? 'long' : 'short';
     setResponseLength(next);
     try {
       window.localStorage.setItem(STORAGE_RESPONSE_LENGTH_KEY, next);
@@ -1406,7 +1408,9 @@ export default function NemoAIPage() {
               );
               window.localStorage.setItem(STORAGE_SESSION_KEY, googleAccount.id);
             } catch {}
-            setCurrentUser(googleAccount);
+            setCurrentUser((prev) =>
+              prev?.id === googleAccount.id ? prev : googleAccount
+            );
             setAuthReady(true);
             return;
           }
@@ -1421,7 +1425,9 @@ export default function NemoAIPage() {
           try {
             const parsedGoogle: UserAccount = JSON.parse(rawGoogleUser);
             if (parsedGoogle?.id === savedSessionId && isMounted) {
-              setCurrentUser(parsedGoogle);
+              setCurrentUser((prev) =>
+                prev?.id === parsedGoogle.id ? prev : parsedGoogle
+              );
               setAuthReady(true);
               return;
             }
@@ -1431,7 +1437,7 @@ export default function NemoAIPage() {
         if (savedSessionId && isMounted) {
           const found = validAccounts.find((u) => u.id === savedSessionId);
           if (found) {
-            setCurrentUser(found);
+            setCurrentUser((prev) => (prev?.id === found.id ? prev : found));
           } else {
             setAuthMode(validAccounts.length > 0 ? 'login' : 'register');
           }
@@ -1471,7 +1477,9 @@ export default function NemoAIPage() {
           );
           window.localStorage.setItem(STORAGE_SESSION_KEY, googleAccount.id);
         } catch {}
-        setCurrentUser(googleAccount);
+        setCurrentUser((prev) =>
+          prev?.id === googleAccount.id ? prev : googleAccount
+        );
         setAuthReady(true);
       }
     });
@@ -1498,8 +1506,48 @@ export default function NemoAIPage() {
     } catch {}
   }
 
+  function persistConversations(userId: string, next: Conversation[]) {
+    setConversations(next);
+    try {
+      window.localStorage.setItem(
+        getConvStorageKey(userId),
+        JSON.stringify(next)
+      );
+    } catch {}
+  }
+
+  // Sincroniza mensagens ativas com a conversa correspondente na lista e no localStorage
+  useEffect(() => {
+    if (!currentUser || !currentConvId || messages.length === 0) return;
+    setConversations((prev) => {
+      let changed = false;
+      const next = prev.map((c) => {
+        if (c.id !== currentConvId) return c;
+        const prevLen = Array.isArray(c.messages) ? c.messages.length : 0;
+        if (prevLen === messages.length) return c;
+        changed = true;
+        return {
+          ...c,
+          updatedAt: Date.now(),
+          messages,
+        };
+      });
+      if (changed) {
+        try {
+          window.localStorage.setItem(
+            getConvStorageKey(currentUser.id),
+            JSON.stringify(next)
+          );
+        } catch {}
+        return next;
+      }
+      return prev;
+    });
+  }, [currentUser, currentConvId, messages]);
+
   useEffect(() => {
     if (!currentUser) {
+      initializedUserIdRef.current = null;
       setConversations([]);
       setDeletedConvIds([]);
       setCurrentConvId(null);
@@ -1512,6 +1560,11 @@ export default function NemoAIPage() {
       stopSpeech();
       return;
     }
+
+    if (initializedUserIdRef.current === currentUser.id) {
+      return;
+    }
+    initializedUserIdRef.current = currentUser.id;
 
     refreshUserPlan(currentUser.id);
 
@@ -1550,8 +1603,6 @@ export default function NemoAIPage() {
       setMemoryNotes([]);
     }
 
-    setCurrentConvId(null);
-    setMessages([]);
     loadRemoteConversations(currentUser, excludedIds);
   }, [currentUser, stopContinuousRecognition, stopSpeech]);
 
@@ -1630,16 +1681,6 @@ export default function NemoAIPage() {
     setAccounts(next);
     try {
       window.localStorage.setItem(STORAGE_ACCOUNTS_KEY, JSON.stringify(next));
-    } catch {}
-  }
-
-  function persistConversations(userId: string, next: Conversation[]) {
-    setConversations(next);
-    try {
-      window.localStorage.setItem(
-        getConvStorageKey(userId),
-        JSON.stringify(next)
-      );
     } catch {}
   }
 
@@ -2012,17 +2053,29 @@ export default function NemoAIPage() {
           }
           for (const item of filteredRemote) {
             const existing = map.get(item.id);
+            const hasLocalMsgs =
+              Array.isArray(existing?.messages) && existing.messages.length > 0;
+            const hasRemoteMsgs =
+              Array.isArray(item.messages) && item.messages.length > 0;
+
             map.set(item.id, {
               ...existing,
               ...item,
               userId: user.id,
-              messages:
-                Array.isArray(item.messages) && item.messages.length > 0
+              title:
+                existing?.title && existing.title !== 'Bate-papo geral'
+                  ? existing.title
+                  : item.title || existing?.title || 'Bate-papo geral',
+              messages: hasLocalMsgs
+                ? existing.messages
+                : hasRemoteMsgs
                   ? item.messages
-                  : existing?.messages,
+                  : [],
             });
           }
-          const merged = Array.from(map.values());
+          const merged = Array.from(map.values()).sort(
+            (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
+          );
           try {
             window.localStorage.setItem(
               getConvStorageKey(user.id),
@@ -2037,6 +2090,17 @@ export default function NemoAIPage() {
 
   async function handleSelectConversation(conv: Conversation) {
     stopSpeech();
+
+    // Garante que a conversa atual seja salva antes de sair dela
+    if (currentUser && currentConvId && messages.length > 0) {
+      const savedCurrent = conversations.map((c) =>
+        c.id === currentConvId
+          ? { ...c, updatedAt: Date.now(), messages }
+          : c
+      );
+      persistConversations(currentUser.id, savedCurrent);
+    }
+
     setCurrentConvId(conv.id);
     setSidebarOpen(false);
 
@@ -2062,10 +2126,18 @@ export default function NemoAIPage() {
         if (Array.isArray(data?.messages) && data.messages.length > 0) {
           setMessages(data.messages);
           if (currentUser) {
-            const updated = conversations.map((c) =>
-              c.id === conv.id ? { ...c, messages: data.messages } : c
-            );
-            persistConversations(currentUser.id, updated);
+            setConversations((prev) => {
+              const updated = prev.map((c) =>
+                c.id === conv.id ? { ...c, messages: data.messages } : c
+              );
+              try {
+                window.localStorage.setItem(
+                  getConvStorageKey(currentUser.id),
+                  JSON.stringify(updated)
+                );
+              } catch {}
+              return updated;
+            });
           }
         }
       }
@@ -2127,6 +2199,14 @@ export default function NemoAIPage() {
 
   function handleNewChat() {
     stopSpeech();
+    if (currentUser && currentConvId && messages.length > 0) {
+      const savedCurrent = conversations.map((c) =>
+        c.id === currentConvId
+          ? { ...c, updatedAt: Date.now(), messages }
+          : c
+      );
+      persistConversations(currentUser.id, savedCurrent);
+    }
     setCurrentConvId(null);
     setMessages([]);
     setAttachedFile(null);
