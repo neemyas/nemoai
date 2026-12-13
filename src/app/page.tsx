@@ -266,6 +266,34 @@ function toStorableConversations<T extends { messages?: Message[] }>(
   }));
 }
 
+/* Libera espaço no localStorage: históricos antigos com imagens base64 gigantes
+   enchiam a cota e impediam até o login Google de gravar a sessão. */
+function compactStoredConversations() {
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith('nemoai_convs_')) keys.push(k);
+    }
+    for (const k of keys) {
+      const raw = window.localStorage.getItem(k);
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) continue;
+        const compact = JSON.stringify(
+          toStorableConversations(parsed as { messages?: Message[] }[])
+        );
+        if (compact.length < raw.length) window.localStorage.setItem(k, compact);
+      } catch {
+        try {
+          window.localStorage.removeItem(k);
+        } catch {}
+      }
+    }
+  } catch {}
+}
+
 function safeSaveConversations<T extends { messages?: Message[] }>(
   userId: string,
   convs: T[]
@@ -1554,6 +1582,7 @@ export default function NemoAIPage() {
 
   useEffect(() => {
     let isMounted = true;
+    compactStoredConversations();
     const sbAuth = getSupabaseBrowserClient();
 
     function applyGoogleSessionUser(sbUser: User) {
