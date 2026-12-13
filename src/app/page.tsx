@@ -1,7 +1,7 @@
 // src/app/page.tsx
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { buildZipDigest } from '@/lib/zip-digest';
 import {
@@ -35,6 +35,9 @@ import {
   ExternalLink,
   Minimize2,
   Maximize2,
+  Volume2,
+  VolumeX,
+  Radio,
 } from 'lucide-react';
 import { PLANS, PlanId } from '@/lib/plans';
 
@@ -72,6 +75,34 @@ type Conversation = {
   messages?: Message[];
 };
 
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  0: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionInstance {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionInstance;
+
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
 
@@ -84,6 +115,7 @@ const STORAGE_ACCOUNTS_KEY = 'nemoai_accounts_v2';
 const STORAGE_SESSION_KEY = 'nemoai_logged_user_id_v2';
 const STORAGE_GOOGLE_USER_KEY = 'nemoai_google_user_v2';
 const STORAGE_MEMORY_KEY = 'nemoai_memory_indefinite_v2';
+const STORAGE_AUTO_VOICE_KEY = 'nemoai_auto_voice_v1';
 
 function getConvStorageKey(userId: string) {
   return `nemoai_convs_${userId}_v2`;
@@ -95,6 +127,37 @@ function getDeletedConvKey(userId: string) {
 
 function getMemoryNotesKey(userId: string) {
   return `nemoai_memory_notes_${userId}_v2`;
+}
+
+function cleanTextForSpeech(raw: string): string {
+  return raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
+    .replace(/```[\s\S]*?```/g, ' bloco de código ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/[*_~#>]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function unlockSpeechSynthesis(): void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  try {
+    const warmUp = new SpeechSynthesisUtterance('');
+    warmUp.lang = 'pt-BR';
+    warmUp.volume = 0;
+    window.speechSynthesis.speak(warmUp);
+  } catch {}
+}
+
+function getSpeechRecognitionConstructor(): SpeechRecognitionConstructor | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionConstructor;
+    webkitSpeechRecognition?: SpeechRecognitionConstructor;
+  };
+  return win.SpeechRecognition || win.webkitSpeechRecognition || null;
 }
 
 function isUuid(value: string | null | undefined): boolean {
@@ -785,6 +848,20 @@ export default function NemoAIPage() {
   const [memoryNotes, setMemoryNotes] = useState<string[]>([]);
   const [attachedFile, setAttachedFile] = useState<AttachedFile | null>(null);
 
+  // Estados de resposta por áudio e conversa contínua
+  const [autoVoice, setAutoVoice] = useState<boolean>(false);
+  const [continuousVoice, setContinuousVoice] = useState<boolean>(false);
+  const [speakingIndex, setSpeakingIndex] = useState<number | null>(null);
+  const [listeningContinuous, setListeningContinuous] = useState<boolean>(false);
+
+  const continuousVoiceRef = useRef<boolean>(false);
+  const loadingRef = useRef<boolean>(false);
+  const transcribingRef = useRef<boolean>(false);
+  const speakingRef = useRef<boolean>(false);
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const spokenMsgKeyRef = useRef<string>('');
+
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -803,6 +880,215 @@ export default function NemoAIPage() {
   const [mode, setMode] = useState<string>('Padrão');
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    continuousVoiceRef.current = continuousVoice;
+  }, [continuousVoice]);
+
+  useEffect(() => {
+    loadingRef.current = loading;
+  }, [loading]);
+
+  useEffect(() => {
+    transcribingRef.current = transcribing;
+  }, [transcribing]);
+
+  const stopContinuousRecognition = useCallback(() => {
+    if (restartTimerRef.current) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onend = null;
+        recognitionRef.current.stop();
+      } catch {}
+      recognitionRef.current = null;
+    }
+    setListeningContinuous(false);
+  }, []);
+
+  const stopSpeech = useCallback(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {}
+    }
+    speakingRef.current = false;
+    setSpeakingIndex(null);
+  }, []);
+
+  const startContinuousRecognition = useCallback(() => {
+    if (
+      !continuousVoiceRef.current ||
+      loadingRef.current ||
+      transcribingRef.current ||
+      speakingRef.current
+    ) {
+      return;
+    }
+
+    const RecognitionCtor = getSpeechRecognitionConstructor();
+    if (!RecognitionCtor) return;
+
+    if (restartTimerRef.current) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onend = null;
+        recognitionRef.current.abort();
+      } catch {}
+      recognitionRef.current = null;
+    }
+
+    const rec = new RecognitionCtor();
+    rec.lang = 'pt-BR';
+    rec.continuous = false;
+    rec.interimResults = false;
+
+    rec.onresult = (ev: SpeechRecognitionEventLike) => {
+      let transcript = '';
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const res = ev.results[i];
+        if (res?.[0]?.transcript) {
+          transcript += `${res[0].transcript} `;
+        }
+      }
+      const cleanTranscript = transcript.trim();
+      if (!cleanTranscript) return;
+
+      stopContinuousRecognition();
+      setInput('');
+      void sendPromptDirectly(cleanTranscript, `🎤 ${cleanTranscript}`);
+    };
+
+    rec.onerror = () => {
+      setListeningContinuous(false);
+    };
+
+    rec.onend = () => {
+      setListeningContinuous(false);
+      recognitionRef.current = null;
+      if (
+        continuousVoiceRef.current &&
+        !loadingRef.current &&
+        !transcribingRef.current &&
+        !speakingRef.current
+      ) {
+        restartTimerRef.current = setTimeout(() => {
+          startContinuousRecognition();
+        }, 350);
+      }
+    };
+
+    recognitionRef.current = rec;
+    try {
+      rec.start();
+      setListeningContinuous(true);
+    } catch {
+      setListeningContinuous(false);
+    }
+  }, [stopContinuousRecognition]);
+
+  const speakMessageText = useCallback(
+    (rawText: string, msgIndex: number | null = null) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+      const cleaned = cleanTextForSpeech(rawText);
+      if (!cleaned) return;
+
+      stopContinuousRecognition();
+      try {
+        window.speechSynthesis.cancel();
+      } catch {}
+
+      const utterance = new SpeechSynthesisUtterance(cleaned);
+      utterance.lang = 'pt-BR';
+      utterance.rate = 1;
+      utterance.pitch = 1;
+
+      const voices = window.speechSynthesis.getVoices();
+      const ptVoice = voices.find((v) =>
+        v.lang.toLowerCase().startsWith('pt')
+      );
+      if (ptVoice) utterance.voice = ptVoice;
+
+      speakingRef.current = true;
+      setSpeakingIndex(msgIndex);
+
+      const finishSpeech = () => {
+        speakingRef.current = false;
+        setSpeakingIndex(null);
+        if (continuousVoiceRef.current) {
+          restartTimerRef.current = setTimeout(() => {
+            startContinuousRecognition();
+          }, 350);
+        }
+      };
+
+      utterance.onend = finishSpeech;
+      utterance.onerror = finishSpeech;
+
+      try {
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        finishSpeech();
+      }
+    },
+    [stopContinuousRecognition, startContinuousRecognition]
+  );
+
+  function handleToggleAutoVoice() {
+    const next = !autoVoice;
+    setAutoVoice(next);
+    if (next) {
+      unlockSpeechSynthesis();
+    } else if (!continuousVoice) {
+      stopSpeech();
+    }
+    try {
+      window.localStorage.setItem(STORAGE_AUTO_VOICE_KEY, next ? '1' : '0');
+    } catch {}
+  }
+
+  function handleToggleContinuousVoice() {
+    const Ctor = getSpeechRecognitionConstructor();
+    if (!continuousVoice && !Ctor) {
+      alert(
+        'Seu navegador não suporta reconhecimento contínuo de voz. Use o Chrome ou Edge.'
+      );
+      return;
+    }
+
+    const next = !continuousVoice;
+    setContinuousVoice(next);
+    continuousVoiceRef.current = next;
+
+    if (next) {
+      unlockSpeechSynthesis();
+      setAutoVoice(true);
+      try {
+        window.localStorage.setItem(STORAGE_AUTO_VOICE_KEY, '1');
+      } catch {}
+      startContinuousRecognition();
+    } else {
+      stopContinuousRecognition();
+      stopSpeech();
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      stopContinuousRecognition();
+      stopSpeech();
+    };
+  }, [stopContinuousRecognition, stopSpeech]);
 
   useEffect(() => {
     if (!lightboxImage) return;
@@ -824,6 +1110,11 @@ export default function NemoAIPage() {
         const savedMem = window.localStorage.getItem(STORAGE_MEMORY_KEY);
         if (savedMem === '0' && isMounted) {
           setMemoryActive(false);
+        }
+
+        const savedVoice = window.localStorage.getItem(STORAGE_AUTO_VOICE_KEY);
+        if (savedVoice === '1' && isMounted) {
+          setAutoVoice(true);
         }
 
         const rawAccounts = window.localStorage.getItem(STORAGE_ACCOUNTS_KEY);
@@ -958,6 +1249,9 @@ export default function NemoAIPage() {
       setMemoryNotes([]);
       setCurrentPlan('free');
       setActivePiPVideo(null);
+      setContinuousVoice(false);
+      stopContinuousRecognition();
+      stopSpeech();
       return;
     }
 
@@ -1001,7 +1295,7 @@ export default function NemoAIPage() {
     setCurrentConvId(null);
     setMessages([]);
     loadRemoteConversations(currentUser, excludedIds);
-  }, [currentUser]);
+  }, [currentUser, stopContinuousRecognition, stopSpeech]);
 
   useEffect(() => {
     if (!pixData || !currentUser) return;
@@ -1219,6 +1513,9 @@ export default function NemoAIPage() {
   }
 
   async function handleLogout() {
+    setContinuousVoice(false);
+    stopContinuousRecognition();
+    stopSpeech();
     try {
       const sbAuth = getSupabaseBrowserClient();
       if (sbAuth) {
@@ -1266,6 +1563,7 @@ export default function NemoAIPage() {
         return;
       }
 
+      unlockSpeechSynthesis();
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const mimeType = MediaRecorder.isTypeSupported('audio/webm')
         ? 'audio/webm'
@@ -1293,6 +1591,7 @@ export default function NemoAIPage() {
         if (audioBlob.size < 500) return;
 
         setTranscribing(true);
+        transcribingRef.current = true;
         try {
           const text = await transcribeAudioBlob(audioBlob, `voz.${ext}`);
           if (text) {
@@ -1309,6 +1608,7 @@ export default function NemoAIPage() {
           ]);
         } finally {
           setTranscribing(false);
+          transcribingRef.current = false;
         }
       };
 
@@ -1478,6 +1778,7 @@ export default function NemoAIPage() {
   }
 
   async function handleSelectConversation(conv: Conversation) {
+    stopSpeech();
     setCurrentConvId(conv.id);
     setSidebarOpen(false);
 
@@ -1490,6 +1791,7 @@ export default function NemoAIPage() {
     if (!isUuid(conv.id)) return;
 
     setLoading(true);
+    loadingRef.current = true;
     try {
       const query = currentUser
         ? `?userId=${encodeURIComponent(currentUser.id)}`
@@ -1512,6 +1814,7 @@ export default function NemoAIPage() {
     } catch {
     } finally {
       setLoading(false);
+      loadingRef.current = false;
     }
   }
 
@@ -1565,6 +1868,7 @@ export default function NemoAIPage() {
   }
 
   function handleNewChat() {
+    stopSpeech();
     setCurrentConvId(null);
     setMessages([]);
     setAttachedFile(null);
@@ -1583,6 +1887,10 @@ export default function NemoAIPage() {
     }
   ) {
     if (!currentUser) return;
+
+    unlockSpeechSynthesis();
+    stopContinuousRecognition();
+    stopSpeech();
 
     const nextMessages: Message[] = [
       ...messages,
@@ -1621,6 +1929,7 @@ export default function NemoAIPage() {
     persistConversations(currentUser.id, updatedConvsBeforeReply);
     setMessages(nextMessages);
     setLoading(true);
+    loadingRef.current = true;
 
     if (memoryActive && promptText) {
       appendMemoryNote(currentUser.id, promptText);
@@ -1779,25 +2088,25 @@ export default function NemoAIPage() {
         returnedConvId = data.conversationId;
       }
 
-      const finalMessages: Message[] = [
-        ...nextMessages,
-        {
-          role: 'assistant',
-          content: replyText,
-          imageSrc: generatedImageSrc,
-          downloadUrl: generatedDownloadUrl,
-          fileUrl: generatedFileUrl,
-          fileName: generatedFileName,
-          fileMimeType: generatedFileMimeType,
-          videoSrc: generatedVideoSrc,
-          videoDownloadUrl: generatedVideoDownloadUrl,
-          youtubeVideoId: ytVideoId,
-          youtubeUrl: ytUrl,
-          youtubeTitle: ytTitle,
-        },
-      ];
+      const assistantMsg: Message = {
+        role: 'assistant',
+        content: replyText,
+        imageSrc: generatedImageSrc,
+        downloadUrl: generatedDownloadUrl,
+        fileUrl: generatedFileUrl,
+        fileName: generatedFileName,
+        fileMimeType: generatedFileMimeType,
+        videoSrc: generatedVideoSrc,
+        videoDownloadUrl: generatedVideoDownloadUrl,
+        youtubeVideoId: ytVideoId,
+        youtubeUrl: ytUrl,
+        youtubeTitle: ytTitle,
+      };
 
+      const finalMessages: Message[] = [...nextMessages, assistantMsg];
       setMessages(finalMessages);
+      setLoading(false);
+      loadingRef.current = false;
 
       const finalConvId = returnedConvId || localConvId;
       setCurrentConvId(finalConvId);
@@ -1825,18 +2134,34 @@ export default function NemoAIPage() {
           `${promptText} -> ${replyText.slice(0, 180)}`
         );
       }
+
+      const msgKey = `${finalMessages.length - 1}:${replyText.slice(0, 40)}`;
+      if ((autoVoice || continuousVoiceRef.current) && spokenMsgKeyRef.current !== msgKey) {
+        spokenMsgKeyRef.current = msgKey;
+        speakMessageText(replyText, finalMessages.length - 1);
+      } else if (continuousVoiceRef.current) {
+        restartTimerRef.current = setTimeout(() => {
+          startContinuousRecognition();
+        }, 350);
+      }
     } catch {
       const fallbackMessages: Message[] = [
         ...nextMessages,
         { role: 'assistant', content: 'Erro de ligação ao enviar mensagem.' },
       ];
       setMessages(fallbackMessages);
+      setLoading(false);
+      loadingRef.current = false;
       const fallbackConvs = updatedConvsBeforeReply.map((c) =>
         c.id === localConvId ? { ...c, messages: fallbackMessages } : c
       );
       persistConversations(currentUser.id, fallbackConvs);
-    } finally {
-      setLoading(false);
+
+      if (continuousVoiceRef.current) {
+        restartTimerRef.current = setTimeout(() => {
+          startContinuousRecognition();
+        }, 450);
+      }
     }
   }
 
@@ -1846,6 +2171,7 @@ export default function NemoAIPage() {
     if ((!rawText && !attachedFile) || loading || transcribing || !currentUser)
       return;
 
+    unlockSpeechSynthesis();
     const currentFile = attachedFile;
     const activeMode = mode;
     setInput('');
@@ -1856,12 +2182,14 @@ export default function NemoAIPage() {
 
     if (currentFile?.rawFile) {
       setTranscribing(true);
+      transcribingRef.current = true;
       try {
         const transcribed = await transcribeAudioBlob(
           currentFile.rawFile,
           currentFile.name
         );
         setTranscribing(false);
+        transcribingRef.current = false;
         const finalPrompt = rawText
           ? `${rawText}\n\n[Transcrição do áudio ${currentFile.name}]: ${transcribed}`
           : transcribed;
@@ -1871,6 +2199,7 @@ export default function NemoAIPage() {
         await sendPromptDirectly(finalPrompt, bubble);
       } catch (err: unknown) {
         setTranscribing(false);
+        transcribingRef.current = false;
         const msg =
           err instanceof Error ? err.message : 'Erro ao processar áudio.';
         setMessages((prev) => [
@@ -2425,7 +2754,7 @@ export default function NemoAIPage() {
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
-        <header className="h-12 shrink-0 border-b border-zinc-800 bg-zinc-950 px-3 sm:px-4 flex items-center justify-between gap-2">
+        <header className="h-12 shrink-0 border-b border-zinc-800 bg-zinc-950 px-2.5 sm:px-4 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
@@ -2439,7 +2768,55 @@ export default function NemoAIPage() {
             <span className="font-semibold text-sm truncate">NemoAI</span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleToggleAutoVoice}
+              title={
+                autoVoice
+                  ? 'Resposta automática em áudio ATIVA'
+                  : 'Ativar resposta automática em áudio'
+              }
+              aria-label="Alternar resposta em áudio"
+              className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium border transition ${
+                autoVoice
+                  ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
+                  : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              {autoVoice ? (
+                <Volume2 className="w-3.5 h-3.5" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden sm:inline">Áudio</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleContinuousVoice}
+              title={
+                continuousVoice
+                  ? 'Conversa contínua ATIVA (clique para encerrar)'
+                  : 'Iniciar conversa contínua por voz'
+              }
+              aria-label="Alternar conversa contínua"
+              className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium border transition ${
+                continuousVoice
+                  ? 'bg-sky-500/20 border-sky-400 text-sky-300'
+                  : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <Radio
+                className={`w-3.5 h-3.5 ${
+                  listeningContinuous ? 'animate-pulse text-sky-400' : ''
+                }`}
+              />
+              <span className="hidden md:inline">
+                {continuousVoice ? 'Contínua ON' : 'Contínua'}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -2470,12 +2847,12 @@ export default function NemoAIPage() {
               }`}
             >
               <Brain className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">
+              <span className="hidden lg:inline">
                 {memoryActive ? 'Memória ∞' : 'Memória off'}
               </span>
             </button>
 
-            <span className="text-xs px-2.5 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300">
+            <span className="hidden sm:inline text-xs px-2.5 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300">
               {mode}
             </span>
           </div>
@@ -2490,8 +2867,8 @@ export default function NemoAIPage() {
                   Como posso ajudar hoje?
                 </h2>
                 <p className="text-xs text-zinc-400">
-                  Escreve, envia uma foto para editar, gera imagens em HD, cria
-                  vídeos ou toca no microfone para falar.
+                  Escreve, envia uma foto para editar, gera imagens em HD, ativa
+                  resposta em áudio ou usa a conversa contínua.
                 </p>
               </div>
             )}
@@ -2521,6 +2898,7 @@ export default function NemoAIPage() {
                       : undefined)
                   : undefined;
               const resolvedFileName = msg.fileName || 'documento-nemoai.pdf';
+              const isThisSpeaking = speakingIndex === idx;
 
               return (
                 <div
@@ -2633,17 +3011,51 @@ export default function NemoAIPage() {
                         </a>
                       </div>
                     )}
+
+                    {msg.role === 'assistant' && textToShow.trim() && (
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isThisSpeaking) {
+                              stopSpeech();
+                              if (continuousVoiceRef.current) {
+                                startContinuousRecognition();
+                              }
+                            } else {
+                              unlockSpeechSynthesis();
+                              speakMessageText(textToShow, idx);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-2.5 py-1 text-xs text-zinc-200 transition"
+                        >
+                          {isThisSpeaking ? (
+                            <>
+                              <VolumeX className="w-3.5 h-3.5 text-amber-400" />
+                              <span>Parar áudio</span>
+                            </>
+                          ) : (
+                            <>
+                              <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                              <span>Ouvir resposta</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               );
             })}
 
-            {(loading || transcribing) && (
+            {(loading || transcribing || listeningContinuous) && (
               <div className="flex justify-start">
                 <div className="rounded-2xl bg-zinc-900 border border-zinc-800 px-3.5 py-2 text-xs text-zinc-400">
                   {transcribing
                     ? 'A ouvir e transcrever áudio...'
-                    : 'A pensar...'}
+                    : loading
+                      ? 'A pensar...'
+                      : 'Conversa contínua: ouvindo você falar...'}
                 </div>
               </div>
             )}
@@ -2716,7 +3128,7 @@ export default function NemoAIPage() {
             <button
               type="button"
               onClick={handleToggleRecording}
-              disabled={loading || transcribing}
+              disabled={loading || transcribing || continuousVoice}
               title={recording ? 'Parar gravação e enviar' : 'Gravar áudio'}
               aria-label={recording ? 'Parar gravação' : 'Gravar áudio'}
               className={`shrink-0 rounded-xl border p-2.5 transition disabled:opacity-40 ${
@@ -2737,13 +3149,17 @@ export default function NemoAIPage() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder={
-                recording
-                  ? 'A gravar áudio... toca no quadrado para enviar'
-                  : mode === 'Imagem'
-                    ? 'Descreve a imagem ou edição desejada...'
-                    : mode === 'Vídeo'
-                      ? 'Descreve o vídeo que desejas gerar...'
-                      : 'Escreve, anexa uma foto ou grava um áudio...'
+                continuousVoice
+                  ? listeningContinuous
+                    ? 'Conversa contínua ativa: fale agora...'
+                    : 'Conversa contínua ativa...'
+                  : recording
+                    ? 'A gravar áudio... toca no quadrado para enviar'
+                    : mode === 'Imagem'
+                      ? 'Descreve a imagem ou edição desejada...'
+                      : mode === 'Vídeo'
+                        ? 'Descreve o vídeo que desejas gerar...'
+                        : 'Escreve, anexa uma foto ou grava um áudio...'
               }
               className="flex-1 min-w-0 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-emerald-400"
             />
