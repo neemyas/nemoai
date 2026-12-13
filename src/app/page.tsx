@@ -2,7 +2,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, SupabaseClient, User } from '@supabase/supabase-js';
 import { buildZipDigest } from '@/lib/zip-digest';
 import {
   Plus,
@@ -116,9 +116,34 @@ function isMasterAccount(user: UserAccount | null | undefined): boolean {
   return Boolean(email && MASTER_EMAILS.has(email));
 }
 
-function getSupabaseBrowserClient() {
+let supabaseBrowserSingleton: SupabaseClient | null = null;
+
+function getSupabaseBrowserClient(): SupabaseClient | null {
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
-  return createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  if (!supabaseBrowserSingleton) {
+    supabaseBrowserSingleton = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+      },
+    });
+  }
+  return supabaseBrowserSingleton;
+}
+
+function mapSupabaseUserToAccount(sbUser: User): UserAccount {
+  return {
+    id: sbUser.id,
+    name:
+      sbUser.user_metadata?.full_name ||
+      sbUser.user_metadata?.name ||
+      sbUser.email?.split('@')[0] ||
+      'Usuário Google',
+    email: sbUser.email || '',
+    password: '',
+    provider: 'google',
+  };
 }
 
 const STORAGE_ACCOUNTS_KEY = 'nemoai_accounts_v2';
@@ -1446,6 +1471,46 @@ export default function NemoAIPage() {
     let isMounted = true;
     const sbAuth = getSupabaseBrowserClient();
 
+    function applyGoogleSessionUser(sbUser: User) {
+      if (!isMounted) return;
+      const googleAccount = mapSupabaseUserToAccount(sbUser);
+      try {
+        window.localStorage.setItem(
+          STORAGE_GOOGLE_USER_KEY,
+          JSON.stringify(googleAccount)
+        );
+        window.localStorage.setItem(STORAGE_SESSION_KEY, googleAccount.id);
+      } catch {}
+      setAuthError('');
+      setGoogleLoading(false);
+      setCurrentUser((prev) =>
+        prev?.id === googleAccount.id ? prev : googleAccount
+      );
+      setAuthReady(true);
+    }
+
+    function cleanOAuthParamsFromUrl() {
+      if (typeof window === 'undefined') return;
+      const url = new URL(window.location.href);
+      let dirty = false;
+      for (const param of ['code', 'error', 'error_code', 'error_description']) {
+        if (url.searchParams.has(param)) {
+          url.searchParams.delete(param);
+          dirty = true;
+        }
+      }
+      if (
+        url.hash &&
+        (url.hash.includes('access_token=') || url.hash.includes('error='))
+      ) {
+        url.hash = '';
+        dirty = true;
+      }
+      if (dirty) {
+        window.history.replaceState({}, document.title, url.pathname + url.search);
+      }
+    }
+
     async function initAuth() {
       try {
         const savedMem = window.localStorage.getItem(STORAGE_MEMORY_KEY);
@@ -1474,32 +1539,40 @@ export default function NemoAIPage() {
           : [];
         if (isMounted) setAccounts(validAccounts);
 
-        if (sbAuth) {
+        if (sbAuth && typeof window !== 'undefined') {
+          const currentUrl = new URL(window.location.href);
+          const oauthErrorDesc =
+            currentUrl.searchParams.get('error_description') ||
+            currentUrl.searchParams.get('error');
+          if (oauthErrorDesc && isMounted) {
+            setAuthError(
+              `Erro no login Google: ${decodeURIComponent(
+                oauthErrorDesc.replace(/\+/g, ' ')
+              )}`
+            );
+            cleanOAuthParamsFromUrl();
+          }
+
+          const authCode = currentUrl.searchParams.get('code');
+          if (authCode) {
+            const { data: exchanged, error: exchangeErr } =
+              await sbAuth.auth.exchangeCodeForSession(authCode);
+            cleanOAuthParamsFromUrl();
+            if (exchangeErr && isMounted) {
+              setAuthError(
+                exchangeErr.message || 'Falha ao concluir login com Google.'
+              );
+            } else if (exchanged?.session?.user) {
+              applyGoogleSessionUser(exchanged.session.user);
+              return;
+            }
+          }
+
           const { data } = await sbAuth.auth.getSession();
           const sbUser = data?.session?.user;
-          if (sbUser && isMounted) {
-            const googleAccount: UserAccount = {
-              id: sbUser.id,
-              name:
-                sbUser.user_metadata?.full_name ||
-                sbUser.user_metadata?.name ||
-                sbUser.email?.split('@')[0] ||
-                'Usuário Google',
-              email: sbUser.email || '',
-              password: '',
-              provider: 'google',
-            };
-            try {
-              window.localStorage.setItem(
-                STORAGE_GOOGLE_USER_KEY,
-                JSON.stringify(googleAccount)
-              );
-              window.localStorage.setItem(STORAGE_SESSION_KEY, googleAccount.id);
-            } catch {}
-            setCurrentUser((prev) =>
-              prev?.id === googleAccount.id ? prev : googleAccount
-            );
-            setAuthReady(true);
+          if (sbUser) {
+            cleanOAuthParamsFromUrl();
+            applyGoogleSessionUser(sbUser);
             return;
           }
         }
@@ -1544,31 +1617,13 @@ export default function NemoAIPage() {
 
     initAuth();
 
-    const authSub = sbAuth?.auth.onAuthStateChange((_event, session) => {
+    const authSub = sbAuth?.auth.onAuthStateChange((event, session) => {
       const sbUser = session?.user;
-      if (sbUser && isMounted) {
-        const googleAccount: UserAccount = {
-          id: sbUser.id,
-          name:
-            sbUser.user_metadata?.full_name ||
-            sbUser.user_metadata?.name ||
-            sbUser.email?.split('@')[0] ||
-            'Usuário Google',
-          email: sbUser.email || '',
-          password: '',
-          provider: 'google',
-        };
-        try {
-          window.localStorage.setItem(
-            STORAGE_GOOGLE_USER_KEY,
-            JSON.stringify(googleAccount)
-          );
-          window.localStorage.setItem(STORAGE_SESSION_KEY, googleAccount.id);
-        } catch {}
-        setCurrentUser((prev) =>
-          prev?.id === googleAccount.id ? prev : googleAccount
-        );
-        setAuthReady(true);
+      if (sbUser) {
+        cleanOAuthParamsFromUrl();
+        applyGoogleSessionUser(sbUser);
+      } else if (event === 'SIGNED_OUT' && isMounted) {
+        setGoogleLoading(false);
       }
     });
 
