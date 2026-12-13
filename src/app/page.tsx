@@ -122,7 +122,7 @@ const STORAGE_AUTO_VOICE_KEY = 'nemoai_auto_voice_v1';
 const STORAGE_RESPONSE_LENGTH_KEY = 'nemoai_response_length_v1';
 
 const OWNER_PROFILE_CONTEXT = [
-  'Perfil do utilizador: Neemias Rocha (apelido Nemo / artista MC NEMINHO), 35 anos, mora em Uberlândia, MG.',
+  'Perfil do usuário: Neemias Rocha (apelido Nemo / artista MC NEMINHO), 35 anos, mora em Uberlândia, MG.',
   'Formação: Análise e Desenvolvimento de Sistemas e Engenharia de Software.',
   'Áreas e projetos: desenvolvimento web, mobile e TV (Next.js, React, Android/Kotlin, Roku), streaming (Nemo streaming / NemoSTM Network), produção musical (MC NEMINHO) e gestão de projetos.',
 ].join(' ');
@@ -150,47 +150,54 @@ function NemoLogo({
       aria-label="Logo NemoAI"
     >
       <defs>
-        <radialGradient id="nemoSplashBg" cx="35%" cy="28%" r="72%">
-          <stop offset="0%" stopColor="#27272a" />
-          <stop offset="65%" stopColor="#09090b" />
-          <stop offset="100%" stopColor="#000000" />
-        </radialGradient>
         <linearGradient
-          id="nemoSplashFg"
-          x1="72"
-          y1="76"
-          x2="192"
-          y2="180"
+          id="nemoFadeSlash"
+          x1="108"
+          y1="96"
+          x2="186"
+          y2="176"
           gradientUnits="userSpaceOnUse"
         >
-          <stop offset="0%" stopColor="#ffffff" />
-          <stop offset="60%" stopColor="#f4f4f5" />
-          <stop offset="100%" stopColor="#d4d4d8" />
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.95" />
+          <stop offset="55%" stopColor="#ffffff" stopOpacity="0.45" />
+          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+        </linearGradient>
+        <linearGradient
+          id="nemoFadeBar"
+          x1="176"
+          y1="82"
+          x2="176"
+          y2="132"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.95" />
+          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
         </linearGradient>
       </defs>
 
-      <circle
-        cx="128"
-        cy="128"
-        r="120"
-        fill="url(#nemoSplashBg)"
-        stroke="#27272a"
-        strokeWidth="3"
-      />
+      <circle cx="128" cy="128" r="120" fill="#09090b" />
 
+      {/* Letra N limpa e nítida */}
       <path
-        d="M72 178V78H92L144 152V78H164V178H144L92 104V178H72Z"
-        fill="url(#nemoSplashFg)"
+        d="M70 174V82H90L144 156V82H162V174H142L88 100V174H70Z"
+        fill="#ffffff"
         strokeLinejoin="round"
       />
 
+      {/* Traço diagonal em degradê branco que desvanece */}
+      <path
+        d="M112 96L186 170L174 182L100 108L112 96Z"
+        fill="url(#nemoFadeSlash)"
+      />
+
+      {/* Barra vertical direita em degradê branco */}
       <rect
-        x="176"
-        y="78"
-        width="16"
+        x="172"
+        y="82"
+        width="14"
         height="48"
-        rx="4"
-        fill="url(#nemoSplashFg)"
+        rx="3"
+        fill="url(#nemoFadeBar)"
       />
     </svg>
   );
@@ -797,7 +804,7 @@ function tokenizeCode(
           ? SQL_KEYWORDS.has(word.toLowerCase())
           : CODE_KEYWORDS.has(word)
       ) {
-        push(word, 'keyword');
+        push(word, 'func');
       } else if (isCall || isPascal) {
         push(word, 'func');
       } else {
@@ -1405,7 +1412,7 @@ export default function NemoAIPage() {
     const Ctor = getSpeechRecognitionConstructor();
     if (!continuousVoice && !Ctor) {
       alert(
-        'O teu navegador não suporta reconhecimento contínuo de voz. Usa o Chrome ou o Edge.'
+        'Seu navegador não suporta reconhecimento contínuo de voz. Use o Chrome ou Edge.'
       );
       return;
     }
@@ -1430,7 +1437,7 @@ export default function NemoAIPage() {
 
   function openPaidFeaturePrompt(featureLabel: string) {
     setQuotaNotice(
-      `A geração de ${featureLabel} está disponível apenas nos planos pagos (a partir do Plus). O plano Free não inclui geração de imagens ou vídeos.`
+      `Geração de ${featureLabel} está disponível apenas nos planos pagos (a partir do Plus). O plano Free não inclui geração de imagens ou vídeos.`
     );
     setPlansModalOpen(true);
   }
@@ -1495,7 +1502,7 @@ export default function NemoAIPage() {
                 sbUser.user_metadata?.full_name ||
                 sbUser.user_metadata?.name ||
                 sbUser.email?.split('@')[0] ||
-                'Utilizador Google',
+                'Usuário Google',
               email: sbUser.email || '',
               password: '',
               provider: 'google',
@@ -1564,7 +1571,7 @@ export default function NemoAIPage() {
             sbUser.user_metadata?.full_name ||
             sbUser.user_metadata?.name ||
             sbUser.email?.split('@')[0] ||
-            'Utilizador Google',
+            'Usuário Google',
           email: sbUser.email || '',
           password: '',
           provider: 'google',
@@ -1773,7 +1780,7 @@ export default function NemoAIPage() {
         setCheckoutError('Não foi possível gerar o Pix agora.');
       }
     } catch {
-      setCheckoutError('Erro de ligação ao iniciar pagamento.');
+      setCheckoutError('Erro de conexão ao iniciar pagamento.');
     } finally {
       setCheckoutLoading(false);
     }
@@ -1831,7 +1838,7 @@ export default function NemoAIPage() {
     const sbAuth = getSupabaseBrowserClient();
     if (!sbAuth) {
       setAuthError(
-        'Configura NEXT_PUBLIC_SUPABASE_URL e NEXT_PUBLIC_SUPABASE_ANON_KEY na Vercel para usar o login Google.'
+        'Configure NEXT_PUBLIC_SUPABASE_URL e NEXT_PUBLIC_SUPABASE_ANON_KEY na Vercel para usar o login Google.'
       );
       return;
     }
@@ -1849,7 +1856,7 @@ export default function NemoAIPage() {
         setGoogleLoading(false);
       }
     } catch {
-      setAuthError('Não foi possível ligar com o Google agora.');
+      setAuthError('Não foi possível conectar com o Google agora.');
       setGoogleLoading(false);
     }
   }
@@ -1862,11 +1869,11 @@ export default function NemoAIPage() {
     const cleanPass = passwordInput.trim();
 
     if (!cleanEmail || !cleanEmail.includes('@')) {
-      setAuthError('Introduz um e-mail válido.');
+      setAuthError('Digite um e-mail válido.');
       return;
     }
     if (cleanPass.length < 4) {
-      setAuthError('A palavra-passe deve ter pelo menos 4 caracteres.');
+      setAuthError('A senha deve ter pelo menos 4 caracteres.');
       return;
     }
 
@@ -1875,12 +1882,12 @@ export default function NemoAIPage() {
         (u) => u.email.toLowerCase() === cleanEmail
       );
       if (exists) {
-        setAuthError('Este e-mail já está registado. Faz login.');
+        setAuthError('Este e-mail já está cadastrado. Faça login.');
         return;
       }
 
       const displayName =
-        nameInput.trim() || cleanEmail.split('@')[0] || 'Utilizador';
+        nameInput.trim() || cleanEmail.split('@')[0] || 'Usuário';
       const newAccount: UserAccount = {
         id: `acc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         name: displayName,
@@ -1904,7 +1911,7 @@ export default function NemoAIPage() {
       (u) => u.email.toLowerCase() === cleanEmail && u.password === cleanPass
     );
     if (!matched) {
-      setAuthError('E-mail ou palavra-passe incorretos.');
+      setAuthError('E-mail ou senha incorretos.');
       return;
     }
 
@@ -1963,7 +1970,7 @@ export default function NemoAIPage() {
 
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
-        alert('O teu navegador não suporta gravação de áudio.');
+        alert('Seu navegador não suporta gravação de áudio.');
         return;
       }
 
@@ -2020,7 +2027,7 @@ export default function NemoAIPage() {
       recorder.start();
       setRecording(true);
     } catch {
-      alert('Permite o acesso ao microfone no navegador para enviar áudio.');
+      alert('Permita o acesso ao microfone no navegador para enviar áudio.');
       setRecording(false);
     }
   }
@@ -2432,7 +2439,9 @@ export default function NemoAIPage() {
             : options?.wantsImageGen
               ? 'Imagem'
               : mode,
-          generateImage: Boolean(options?.wantsImageGen && isPaidPlan(currentPlan)),
+          generateImage: Boolean(
+            options?.wantsImageGen && isPaidPlan(currentPlan)
+          ),
           imageDataUrl: options?.imageSrc,
           memoryEnabled: memoryActive,
           memoryIndefinite: memoryActive,
@@ -2533,7 +2542,7 @@ export default function NemoAIPage() {
         (typeof data?.message === 'string' ? data.message : undefined) ||
         (typeof data?.content === 'string' ? data.content : undefined) ||
         (generatedFileUrl
-          ? `Ficheiro pronto: ${generatedFileName || 'documento-nemoai.pdf'}`
+          ? `Arquivo pronto: ${generatedFileName || 'documento-nemoai.pdf'}`
           : generatedVideoSrc
             ? 'Vídeo pronto:'
             : generatedImageSrc
@@ -2613,7 +2622,7 @@ export default function NemoAIPage() {
     } catch {
       const fallbackMessages: Message[] = [
         ...nextMessages,
-        { role: 'assistant', content: 'Erro de ligação ao enviar mensagem.' },
+        { role: 'assistant', content: 'Erro de conexão ao enviar mensagem.' },
       ];
       setMessages(fallbackMessages);
       setLoading(false);
@@ -2715,11 +2724,11 @@ export default function NemoAIPage() {
           rawText ||
           (isZip
             ? 'Analisa este projeto (zip): o que ele faz, a estrutura, problemas e melhorias.'
-            : 'Analisa o ficheiro enviado:')
+            : 'Analisa o arquivo enviado:')
         }\n\n[Arquivo anexado: ${currentFile.name}]`;
       } else {
         combinedMessage = `${
-          rawText || 'Ficheiro anexado:'
+          rawText || 'Arquivo anexado:'
         }\n\n[Arquivo anexado: ${currentFile.name} (${Math.max(
           1,
           Math.round(currentFile.size / 1024)
@@ -2744,9 +2753,8 @@ export default function NemoAIPage() {
 
   if (!authReady) {
     return (
-      <main className="min-h-dvh bg-zinc-950 text-zinc-100 flex flex-col items-center justify-center gap-4 p-4">
-        <NemoLogo size={148} className="drop-shadow-2xl" />
-        <p className="text-sm text-zinc-400">A carregar o NemoAI...</p>
+      <main className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
+        <NemoLogo size={160} />
       </main>
     );
   }
@@ -2769,8 +2777,8 @@ export default function NemoAIPage() {
 
           <p className="text-xs text-zinc-400">
             {authMode === 'register'
-              ? 'Entra com a tua conta Google ou regista o teu e-mail e palavra-passe.'
-              : 'Entra com a tua conta Google ou usa o teu e-mail e palavra-passe.'}
+              ? 'Entre com sua conta Google ou cadastre seu e-mail e senha.'
+              : 'Entre com sua conta Google ou use seu e-mail e senha.'}
           </p>
 
           <button
@@ -2798,7 +2806,7 @@ export default function NemoAIPage() {
               />
             </svg>
             <span>
-              {googleLoading ? 'A ligar ao Google...' : 'Continuar com Google'}
+              {googleLoading ? 'Conectando ao Google...' : 'Continuar com Google'}
             </span>
           </button>
 
@@ -2815,7 +2823,7 @@ export default function NemoAIPage() {
                 type="text"
                 value={nameInput}
                 onChange={(e) => setNameInput(e.target.value)}
-                placeholder="O teu nome"
+                placeholder="Seu nome"
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 pl-9 pr-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-400"
               />
             </div>
@@ -2827,7 +2835,7 @@ export default function NemoAIPage() {
               type="email"
               value={emailInput}
               onChange={(e) => setEmailInput(e.target.value)}
-              placeholder="teu@email.com"
+              placeholder="seu@email.com"
               className="w-full rounded-lg border border-zinc-700 bg-zinc-950 pl-9 pr-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-400"
             />
           </div>
@@ -2838,7 +2846,7 @@ export default function NemoAIPage() {
               type="password"
               value={passwordInput}
               onChange={(e) => setPasswordInput(e.target.value)}
-              placeholder="A tua palavra-passe (mín. 4 caracteres)"
+              placeholder="Sua senha (mín. 4 caracteres)"
               className="w-full rounded-lg border border-zinc-700 bg-zinc-950 pl-9 pr-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-400"
             />
           </div>
@@ -2849,7 +2857,7 @@ export default function NemoAIPage() {
             type="submit"
             className="w-full rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 py-2 text-sm font-semibold transition"
           >
-            {authMode === 'register' ? 'Registar e entrar' : 'Entrar'}
+            {authMode === 'register' ? 'Cadastrar e entrar' : 'Entrar'}
           </button>
 
           <button
@@ -2861,8 +2869,8 @@ export default function NemoAIPage() {
             className="w-full text-xs text-zinc-400 hover:text-zinc-200 transition pt-1"
           >
             {authMode === 'login'
-              ? 'Ainda não tens conta? Registar e-mail e palavra-passe'
-              : 'Já tens conta? Fazer login'}
+              ? 'Ainda não tem conta? Cadastrar e-mail e senha'
+              : 'Já tem conta? Fazer login'}
           </button>
         </form>
       </main>
@@ -2969,8 +2977,8 @@ export default function NemoAIPage() {
                   />
                 )}
                 <p className="text-xs text-zinc-400 max-w-md">
-                  Lê o QR Code ou copia o código Pix abaixo. Assim que o
-                  pagamento entrar, o teu plano é ativado automaticamente.
+                  Escaneie o QR Code ou copie o código Pix abaixo. Assim que o
+                  pagamento entrar, seu plano é ativado automaticamente.
                 </p>
                 <div className="w-full max-w-md flex items-center gap-2">
                   <input
@@ -3074,7 +3082,7 @@ export default function NemoAIPage() {
                               className="w-full rounded-lg py-2 text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-zinc-950 transition disabled:opacity-50"
                             >
                               {checkoutLoading
-                                ? 'Aguarda...'
+                                ? 'Aguarde...'
                                 : 'Pagar com Pix (30 dias)'}
                             </button>
                             <button
@@ -3259,8 +3267,8 @@ export default function NemoAIPage() {
               onClick={handleToggleResponseLength}
               title={
                 responseLength === 'short'
-                  ? 'Respostas CURTAS ativas (clica para respostas longas)'
-                  : 'Respostas LONGAS ativas (clica para respostas curtas)'
+                  ? 'Respostas CURTAS ativas (clique para respostas longas)'
+                  : 'Respostas LONGAS ativas (clique para respostas curtas)'
               }
               aria-label="Alternar tamanho da resposta"
               className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium border transition ${
@@ -3301,7 +3309,7 @@ export default function NemoAIPage() {
               onClick={handleToggleContinuousVoice}
               title={
                 continuousVoice
-                  ? 'Conversa contínua ATIVA (clica para encerrar)'
+                  ? 'Conversa contínua ATIVA (clique para encerrar)'
                   : 'Iniciar conversa contínua por voz'
               }
               aria-label="Alternar conversa contínua"
@@ -3340,8 +3348,8 @@ export default function NemoAIPage() {
               onClick={toggleMemory}
               title={
                 memoryActive
-                  ? 'Memória por tempo indeterminado ATIVA (clica para desativar)'
-                  : 'Memória por tempo indeterminado DESATIVADA (clica para ativar)'
+                  ? 'Memória por tempo indeterminado ATIVA (clique para desativar)'
+                  : 'Memória por tempo indeterminado DESATIVADA (clique para ativar)'
               }
               aria-label="Alternar memória por tempo indeterminado"
               className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium border transition ${
@@ -3361,16 +3369,8 @@ export default function NemoAIPage() {
         <main className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 py-4">
           <div className="max-w-3xl mx-auto h-full flex flex-col space-y-4">
             {messages.length === 0 && !loading && !transcribing && (
-              <div className="my-auto flex flex-col items-center justify-center text-center text-zinc-400 px-2 py-8 space-y-2.5">
-                <NemoLogo size={52} className="mb-1" />
-                <h2 className="text-base font-semibold text-zinc-100">
-                  Como posso ajudar hoje?
-                </h2>
-                <p className="text-xs text-zinc-400 max-w-md leading-relaxed">
-                  Escreve, envia uma foto, alterna entre respostas curtas ou
-                  longas ou usa a conversa contínua. Imagens e vídeos ficam
-                  liberados a partir do plano Plus.
-                </p>
+              <div className="my-auto flex items-center justify-center text-center text-zinc-400 px-2 py-8">
+                <p className="text-sm">Como posso ajudar hoje?</p>
               </div>
             )}
 
@@ -3435,7 +3435,7 @@ export default function NemoAIPage() {
                             })
                           }
                           className="block text-left cursor-zoom-in focus:outline-none"
-                          title="Clica para ampliar a imagem"
+                          title="Clique para ampliar a imagem"
                         >
                           <img
                             src={resolvedImage}
@@ -3559,10 +3559,10 @@ export default function NemoAIPage() {
               <div className="flex justify-start">
                 <div className="rounded-2xl bg-zinc-900 border border-zinc-800 px-3.5 py-2 text-xs text-zinc-400">
                   {transcribing
-                    ? 'A ouvir e transcrever áudio...'
+                    ? 'Ouvindo e transcrevendo áudio...'
                     : loading
-                      ? 'A pensar...'
-                      : 'Conversa contínua: a ouvir-te falar...'}
+                      ? 'Pensando...'
+                      : 'Conversa contínua: ouvindo você falar...'}
                 </div>
               </div>
             )}
@@ -3581,7 +3581,7 @@ export default function NemoAIPage() {
               <button
                 type="button"
                 onClick={() => setAttachedFile(null)}
-                aria-label="Remover ficheiro anexado"
+                aria-label="Remover arquivo anexado"
                 className="p-0.5 text-zinc-400 hover:text-zinc-100 shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
@@ -3635,8 +3635,8 @@ export default function NemoAIPage() {
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              title="Enviar imagem, áudio ou ficheiro"
-              aria-label="Enviar imagem, áudio ou ficheiro"
+              title="Enviar imagem, áudio ou arquivo"
+              aria-label="Enviar imagem, áudio ou arquivo"
               className="shrink-0 rounded-xl border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 p-2.5 transition"
             >
               <Paperclip className="w-4 h-4" />
@@ -3668,15 +3668,15 @@ export default function NemoAIPage() {
               placeholder={
                 continuousVoice
                   ? listeningContinuous
-                    ? 'Conversa contínua ativa: fala agora...'
+                    ? 'Conversa contínua ativa: fale agora...'
                     : 'Conversa contínua ativa...'
                   : recording
-                    ? 'A gravar áudio... toca no quadrado para enviar'
+                    ? 'Gravando áudio... toque no quadrado para enviar'
                     : mode === 'Imagem'
-                      ? 'Descreve a imagem ou edição desejada...'
+                      ? 'Descreva a imagem ou edição desejada...'
                       : mode === 'Vídeo'
-                        ? 'Descreve o vídeo que desejas gerar...'
-                        : 'Escreve, anexa uma foto ou grava um áudio...'
+                        ? 'Descreva o vídeo que deseja gerar...'
+                        : 'Escreva, anexe uma foto ou grave um áudio...'
               }
               className="flex-1 min-w-0 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-emerald-400"
             />
