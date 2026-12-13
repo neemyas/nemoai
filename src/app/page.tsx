@@ -109,6 +109,13 @@ type SpeechRecognitionConstructor = new () => SpeechRecognitionInstance;
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
 
+const MASTER_EMAILS = new Set(['neemyasrocha@gmail.com']);
+
+function isMasterAccount(user: UserAccount | null | undefined): boolean {
+  const email = user?.email?.trim().toLowerCase();
+  return Boolean(email && MASTER_EMAILS.has(email));
+}
+
 function getSupabaseBrowserClient() {
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
   return createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
@@ -127,8 +134,8 @@ const OWNER_PROFILE_CONTEXT = [
   'Áreas e projetos: desenvolvimento web, mobile e TV (Next.js, React, Android/Kotlin, Roku), streaming (Nemo streaming / NemoSTM Network), produção musical (MC NEMINHO) e gestão de projetos.',
 ].join(' ');
 
-function isPaidPlan(plan: PlanId): boolean {
-  return plan !== 'free';
+function hasMediaPrivilege(plan: PlanId, isMaster: boolean): boolean {
+  return isMaster || plan !== 'free';
 }
 
 function AppLogoIcon({
@@ -1049,6 +1056,17 @@ export default function NemoAIPage() {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const isMaster = isMasterAccount(currentUser);
+  const canUsePaidMedia = hasMediaPrivilege(currentPlan, isMaster);
+
+  useEffect(() => {
+    if (isMaster) {
+      setPlansModalOpen(false);
+      setQuotaNotice('');
+      setPixData(null);
+    }
+  }, [isMaster]);
+
   useEffect(() => {
     continuousVoiceRef.current = continuousVoice;
   }, [continuousVoice]);
@@ -1399,6 +1417,7 @@ export default function NemoAIPage() {
   }
 
   function openPaidFeaturePrompt(featureLabel: string) {
+    if (isMaster) return;
     setQuotaNotice(
       `Geração de ${featureLabel} está disponível apenas nos planos pagos (a partir do Plus). O plano Free não inclui geração de imagens ou vídeos.`
     );
@@ -1559,7 +1578,11 @@ export default function NemoAIPage() {
     };
   }, []);
 
-  async function refreshUserPlan(userId: string) {
+  async function refreshUserPlan(userId: string, userEmail?: string) {
+    if (userEmail && MASTER_EMAILS.has(userEmail.trim().toLowerCase())) {
+      setCurrentPlan('ultra');
+      return;
+    }
     try {
       const res = await fetch(
         `/api/plan?userId=${encodeURIComponent(userId)}`,
@@ -1634,7 +1657,7 @@ export default function NemoAIPage() {
     }
     initializedUserIdRef.current = currentUser.id;
 
-    refreshUserPlan(currentUser.id);
+    refreshUserPlan(currentUser.id, currentUser.email);
 
     let excludedIds: string[] = [];
     try {
@@ -1679,7 +1702,7 @@ export default function NemoAIPage() {
   }, [currentUser, stopContinuousRecognition, stopSpeech]);
 
   useEffect(() => {
-    if (!pixData || !currentUser) return;
+    if (!pixData || !currentUser || isMaster) return;
     const interval = setInterval(async () => {
       try {
         const res = await fetch(
@@ -1698,7 +1721,7 @@ export default function NemoAIPage() {
     }, 4000);
 
     return () => clearInterval(interval);
-  }, [pixData, currentUser, currentPlan]);
+  }, [pixData, currentUser, currentPlan, isMaster]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -1708,7 +1731,7 @@ export default function NemoAIPage() {
     planId: PlanId,
     method: 'pix' | 'card' = 'pix'
   ) {
-    if (!currentUser || planId === 'free') return;
+    if (!currentUser || planId === 'free' || isMaster) return;
     setCheckoutError('');
     setCheckoutLoading(true);
     setPixData(null);
@@ -2300,12 +2323,16 @@ export default function NemoAIPage() {
   ) {
     if (!currentUser) return;
 
-    if (options?.wantsImageGen && !isPaidPlan(currentPlan)) {
+    const userIsMaster = isMasterAccount(currentUser);
+    const userCanUseMedia = hasMediaPrivilege(currentPlan, userIsMaster);
+    const effectivePlan: PlanId = userIsMaster ? 'ultra' : currentPlan;
+
+    if (options?.wantsImageGen && !userCanUseMedia) {
       openPaidFeaturePrompt('imagens');
       return;
     }
 
-    if (options?.wantsVideoGen && !isPaidPlan(currentPlan)) {
+    if (options?.wantsVideoGen && !userCanUseMedia) {
       openPaidFeaturePrompt('vídeos');
       return;
     }
@@ -2388,7 +2415,7 @@ export default function NemoAIPage() {
         body: JSON.stringify({
           message: `${stylePrefix}${promptText}`,
           responseLength,
-          plan: currentPlan,
+          plan: effectivePlan,
           messages: nextMessages.map((m) => ({
             role: m.role,
             content: m.content,
@@ -2402,9 +2429,7 @@ export default function NemoAIPage() {
             : options?.wantsImageGen
               ? 'Imagem'
               : mode,
-          generateImage: Boolean(
-            options?.wantsImageGen && isPaidPlan(currentPlan)
-          ),
+          generateImage: Boolean(options?.wantsImageGen && userCanUseMedia),
           imageDataUrl: options?.imageSrc,
           memoryEnabled: memoryActive,
           memoryIndefinite: memoryActive,
@@ -2434,7 +2459,7 @@ export default function NemoAIPage() {
         };
       }
 
-      if (data?.requiresUpgrade || data?.quotaExhausted) {
+      if (!userIsMaster && (data?.requiresUpgrade || data?.quotaExhausted)) {
         const noticeMsg =
           typeof data?.reply === 'string' && data.reply.trim()
             ? data.reply.trim()
@@ -2445,7 +2470,7 @@ export default function NemoAIPage() {
         }, 700);
       }
 
-      if (isPaidPlan(currentPlan)) {
+      if (userCanUseMedia) {
         generatedImageSrc =
           (typeof data?.imageUrl === 'string' ? data.imageUrl : undefined) ||
           (typeof data?.image === 'string' ? data.image : undefined) ||
@@ -2611,6 +2636,9 @@ export default function NemoAIPage() {
     if ((!rawText && !attachedFile) || loading || transcribing || !currentUser)
       return;
 
+    const userIsMaster = isMasterAccount(currentUser);
+    const userCanUseMedia = hasMediaPrivilege(currentPlan, userIsMaster);
+
     const isImageFile = Boolean(
       attachedFile && attachedFile.type.startsWith('image/')
     );
@@ -2625,12 +2653,12 @@ export default function NemoAIPage() {
         rawText
       );
 
-    if (wantsImageGen && !isPaidPlan(currentPlan)) {
+    if (wantsImageGen && !userCanUseMedia) {
       openPaidFeaturePrompt('imagens');
       return;
     }
 
-    if (wantsVideoGen && !isPaidPlan(currentPlan)) {
+    if (wantsVideoGen && !userCanUseMedia) {
       openPaidFeaturePrompt('vídeos');
       return;
     }
@@ -2892,7 +2920,7 @@ export default function NemoAIPage() {
         </div>
       )}
 
-      {plansModalOpen && (
+      {plansModalOpen && !isMaster && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3 overflow-y-auto">
           <div className="w-full max-w-4xl rounded-2xl border border-zinc-800 bg-zinc-900 p-4 sm:p-6 space-y-5 my-auto">
             <div className="flex items-center justify-between gap-2">
@@ -3108,22 +3136,24 @@ export default function NemoAIPage() {
             <span>Nova conversa</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setSidebarOpen(false);
-              setQuotaNotice('');
-              setPlansModalOpen(true);
-            }}
-            className="w-full flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500/20 to-emerald-500/20 border border-amber-500/40 hover:border-amber-400 text-amber-200 px-3 py-2 text-xs font-semibold transition"
-          >
-            <Crown className="w-4 h-4 text-amber-400" />
-            <span>
-              {currentPlan === 'free'
-                ? 'Fazer upgrade (Planos)'
-                : `Plano ${PLANS[currentPlan].name}`}
-            </span>
-          </button>
+          {!isMaster && (
+            <button
+              type="button"
+              onClick={() => {
+                setSidebarOpen(false);
+                setQuotaNotice('');
+                setPlansModalOpen(true);
+              }}
+              className="w-full flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500/20 to-emerald-500/20 border border-amber-500/40 hover:border-amber-400 text-amber-200 px-3 py-2 text-xs font-semibold transition"
+            >
+              <Crown className="w-4 h-4 text-amber-400" />
+              <span>
+                {currentPlan === 'free'
+                  ? 'Fazer upgrade (Planos)'
+                  : `Plano ${PLANS[currentPlan].name}`}
+              </span>
+            </button>
+          )}
 
           {conversations.length > 0 && (
             <button
@@ -3196,7 +3226,9 @@ export default function NemoAIPage() {
           </div>
 
           <div className="flex items-center justify-between gap-2 text-xs text-zinc-400">
-            <span>Plano: {PLANS[currentPlan].name}</span>
+            <span className={isMaster ? 'text-amber-300 font-medium' : ''}>
+              {isMaster ? 'Usuário Master' : `Plano: ${PLANS[currentPlan].name}`}
+            </span>
             <span
               className={memoryActive ? 'text-emerald-400' : 'text-zinc-500'}
             >
@@ -3293,19 +3325,21 @@ export default function NemoAIPage() {
               </span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setQuotaNotice('');
-                setPlansModalOpen(true);
-              }}
-              className="flex items-center gap-1 rounded-full px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 transition shrink-0"
-            >
-              <Crown className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-400 shrink-0" />
-              <span>
-                {currentPlan === 'free' ? 'Upgrade' : PLANS[currentPlan].name}
-              </span>
-            </button>
+            {!isMaster && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuotaNotice('');
+                  setPlansModalOpen(true);
+                }}
+                className="flex items-center gap-1 rounded-full px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 transition shrink-0"
+              >
+                <Crown className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-400 shrink-0" />
+                <span>
+                  {currentPlan === 'free' ? 'Upgrade' : PLANS[currentPlan].name}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -3344,7 +3378,7 @@ export default function NemoAIPage() {
                   ? extractMarkdownImage(msg.content)
                   : { cleanText: msg.content, imageUrl: undefined };
               const resolvedImage =
-                isPaidPlan(currentPlan)
+                canUsePaidMedia
                   ? msg.imageSrc ||
                     (msg.role === 'assistant' ? parsed.imageUrl : undefined)
                   : msg.role === 'user'
@@ -3355,7 +3389,7 @@ export default function NemoAIPage() {
               const isGeneratedAssistantImage =
                 msg.role === 'assistant' &&
                 Boolean(resolvedImage) &&
-                isPaidPlan(currentPlan);
+                canUsePaidMedia;
               const imgAlt = msg.attachmentName || 'Imagem gerada pelo NemoAI';
               const imgDownloadHref = resolvedImage
                 ? buildDownloadHref(resolvedImage, msg.downloadUrl)
@@ -3420,7 +3454,7 @@ export default function NemoAIPage() {
                       </div>
                     )}
 
-                    {msg.videoSrc && isPaidPlan(currentPlan) && (
+                    {msg.videoSrc && canUsePaidMedia && (
                       <div className="space-y-2">
                         <video
                           src={msg.videoSrc}
@@ -3557,7 +3591,7 @@ export default function NemoAIPage() {
             {QUICK_MODES.map((item) => {
               const Icon = item.icon;
               const active = mode === item.id;
-              const locked = item.paidOnly && !isPaidPlan(currentPlan);
+              const locked = item.paidOnly && !canUsePaidMedia;
               return (
                 <button
                   key={item.id}
