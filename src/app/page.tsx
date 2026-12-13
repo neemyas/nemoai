@@ -202,6 +202,89 @@ function getConvStorageKey(userId: string) {
   return `nemoai_convs_${userId}_v2`;
 }
 
+/* ---- Armazenamento seguro do histórico ----
+   Imagens geradas/enviadas são data URLs enormes (MBs) e estouravam a cota do
+   localStorage (~5MB). Quando isso acontecia o setItem falhava em silêncio e a
+   conversa inteira sumia do histórico. Agora as imagens são salvas em miniatura
+   JPEG e, se ainda assim não couber, o texto da conversa é sempre preservado. */
+const imgThumbCache = new Map<string, string>();
+
+function imgCacheKey(src: string): string {
+  return `${src.length}:${src.slice(22, 90)}:${src.slice(-40)}`;
+}
+
+function isBigDataUrl(v: unknown): v is string {
+  return typeof v === 'string' && v.startsWith('data:') && v.length > 200_000;
+}
+
+function compressDataUrl(src: string, maxSide = 640): Promise<string> {
+  return new Promise((resolve) => {
+    try {
+      const img = new window.Image();
+      img.onload = () => {
+        try {
+          const ratio = Math.min(1, maxSide / Math.max(img.width, img.height));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * ratio));
+          canvas.height = Math.max(1, Math.round(img.height * ratio));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return resolve('');
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/jpeg', 0.72));
+        } catch {
+          resolve('');
+        }
+      };
+      img.onerror = () => resolve('');
+      img.src = src;
+    } catch {
+      resolve('');
+    }
+  });
+}
+
+function toStorableConversations<T extends { messages?: Message[] }>(
+  convs: T[],
+  dropAllImages = false
+): T[] {
+  return convs.map((c) => ({
+    ...c,
+    messages: (Array.isArray(c.messages) ? c.messages : []).map((m) => {
+      const o: Message = { ...m };
+      if (dropAllImages) {
+        if (typeof o.imageSrc === 'string' && o.imageSrc.startsWith('data:'))
+          o.imageSrc = undefined;
+      } else if (isBigDataUrl(o.imageSrc)) {
+        o.imageSrc = imgThumbCache.get(imgCacheKey(o.imageSrc)) || undefined;
+      }
+      if (isBigDataUrl(o.downloadUrl)) o.downloadUrl = undefined;
+      if (isBigDataUrl(o.fileUrl)) o.fileUrl = undefined;
+      if (isBigDataUrl(o.videoSrc)) o.videoSrc = undefined;
+      if (isBigDataUrl(o.videoDownloadUrl)) o.videoDownloadUrl = undefined;
+      return o;
+    }),
+  }));
+}
+
+function safeSaveConversations<T extends { messages?: Message[] }>(
+  userId: string,
+  convs: T[]
+) {
+  const key = getConvStorageKey(userId);
+  const attempts: T[][] = [
+    toStorableConversations(convs),
+    toStorableConversations(convs, true),
+    // último recurso: só as 15 conversas mais recentes, sem imagens
+    toStorableConversations(convs.slice(0, 15), true),
+  ];
+  for (const attempt of attempts) {
+    try {
+      window.localStorage.setItem(key, JSON.stringify(attempt));
+      return;
+    } catch {}
+  }
+}
+
 function getDeletedConvKey(userId: string) {
   return `nemoai_deleted_convs_${userId}_v2`;
 }
@@ -1657,12 +1740,7 @@ export default function NemoAIPage() {
 
   function persistConversations(userId: string, next: Conversation[]) {
     setConversations(next);
-    try {
-      window.localStorage.setItem(
-        getConvStorageKey(userId),
-        JSON.stringify(next)
-      );
-    } catch {}
+    safeSaveConversations(userId, next);
   }
 
   useEffect(() => {
@@ -1681,17 +1759,40 @@ export default function NemoAIPage() {
         };
       });
       if (changed) {
-        try {
-          window.localStorage.setItem(
-            getConvStorageKey(currentUser.id),
-            JSON.stringify(next)
-          );
-        } catch {}
+        safeSaveConversations(currentUser.id, next);
         return next;
       }
       return prev;
     });
   }, [currentUser, currentConvId, messages]);
+
+  // Gera miniaturas das imagens grandes para o histórico caber no localStorage
+  useEffect(() => {
+    if (!currentUser) return;
+    const userId = currentUser.id;
+    const pending = messages
+      .map((m) => m.imageSrc)
+      .filter(
+        (src): src is string =>
+          isBigDataUrl(src) && !imgThumbCache.has(imgCacheKey(src))
+      );
+    if (pending.length === 0) return;
+    let cancelled = false;
+    (async () => {
+      for (const src of pending) {
+        const thumb = await compressDataUrl(src);
+        imgThumbCache.set(imgCacheKey(src), thumb);
+      }
+      if (cancelled) return;
+      setConversations((prev) => {
+        safeSaveConversations(userId, prev);
+        return prev;
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser, messages]);
 
   useEffect(() => {
     if (!currentUser) {
@@ -2231,12 +2332,7 @@ export default function NemoAIPage() {
           const merged = Array.from(map.values()).sort(
             (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
           );
-          try {
-            window.localStorage.setItem(
-              getConvStorageKey(user.id),
-              JSON.stringify(merged)
-            );
-          } catch {}
+          safeSaveConversations(user.id, merged);
           return merged;
         });
       }
@@ -2284,12 +2380,7 @@ export default function NemoAIPage() {
               const updated = prev.map((c) =>
                 c.id === conv.id ? { ...c, messages: data.messages } : c
               );
-              try {
-                window.localStorage.setItem(
-                  getConvStorageKey(currentUser.id),
-                  JSON.stringify(updated)
-                );
-              } catch {}
+              safeSaveConversations(currentUser.id, updated);
               return updated;
             });
           }
