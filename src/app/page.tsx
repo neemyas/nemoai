@@ -38,6 +38,7 @@ import {
   Volume2,
   VolumeX,
   Radio,
+  AlignLeft,
 } from 'lucide-react';
 import { PLANS, PlanId } from '@/lib/plans';
 
@@ -74,6 +75,8 @@ type Conversation = {
   updatedAt?: number;
   messages?: Message[];
 };
+
+type ResponseLengthMode = 'short' | 'long';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -116,6 +119,7 @@ const STORAGE_SESSION_KEY = 'nemoai_logged_user_id_v2';
 const STORAGE_GOOGLE_USER_KEY = 'nemoai_google_user_v2';
 const STORAGE_MEMORY_KEY = 'nemoai_memory_indefinite_v2';
 const STORAGE_AUTO_VOICE_KEY = 'nemoai_auto_voice_v1';
+const STORAGE_RESPONSE_LENGTH_KEY = 'nemoai_response_length_v1';
 
 function getConvStorageKey(userId: string) {
   return `nemoai_convs_${userId}_v2`;
@@ -150,6 +154,8 @@ function pickMalePortugueseVoice(
   const pool = ptVoices.length > 0 ? ptVoices : voices;
 
   const maleKeywords = [
+    'antonio',
+    'antônio',
     'daniel',
     'felipe',
     'ricardo',
@@ -366,7 +372,7 @@ function renderLinkNode(
       href={cleanHref}
       target="_blank"
       rel="noopener noreferrer"
-      className="underline decoration-emerald-400/70 underline-offset-2 text-emerald-300 hover:text-emerald-200 break-all transition"
+      className="underline decoration-emerald-400/60 underline-offset-4 text-emerald-300 hover:text-emerald-200 break-all transition"
     >
       {label}
     </a>
@@ -375,7 +381,7 @@ function renderLinkNode(
 
 function renderInlineFormatting(text: string): React.ReactNode[] {
   const tokenRegex =
-    /(\[[^\]]+\]\((?:https?:\/\/)[^\s)]+\)|https?:\/\/[^\s<>()]+|\*\*[^*]+\*\*)/g;
+    /(\[[^\]]+\]\((?:https?:\/\/)[^\s)]+\)|https?:\/\/[^\s<>()]+|\*\*[^*]+\*\*|`[^`]+`)/g;
   const parts = text.split(tokenRegex);
 
   return parts.map((part, idx) => {
@@ -403,9 +409,20 @@ function renderInlineFormatting(text: string): React.ReactNode[] {
 
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
-        <strong key={idx} className="font-semibold text-white">
+        <strong key={idx} className="font-semibold text-white tracking-[-0.01em]">
           {part.slice(2, -2)}
         </strong>
+      );
+    }
+
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="rounded-md border border-zinc-700/80 bg-zinc-800/90 px-1.5 py-0.5 font-mono text-[12.5px] text-emerald-300"
+        >
+          {part.slice(1, -1)}
+        </code>
       );
     }
 
@@ -417,7 +434,7 @@ function FormattedPlainText({ text }: { text: string }) {
   const blocks = text.split(/\n{2,}/);
 
   return (
-    <div className="space-y-2.5 leading-relaxed">
+    <div className="space-y-3 text-[14.5px] leading-[1.68] tracking-[-0.005em] text-zinc-100">
       {blocks.map((block, bIdx) => {
         const trimmed = block.trim();
         if (!trimmed) return null;
@@ -427,7 +444,7 @@ function FormattedPlainText({ text }: { text: string }) {
           return (
             <div
               key={bIdx}
-              className="text-sm font-semibold text-emerald-300 pt-0.5"
+              className="text-[13px] font-semibold uppercase tracking-wider text-emerald-300/95 pt-1"
             >
               {renderInlineFormatting(headingMatch[1])}
             </div>
@@ -440,10 +457,10 @@ function FormattedPlainText({ text }: { text: string }) {
           return (
             <ul
               key={bIdx}
-              className="space-y-1.5 pl-4 list-disc marker:text-emerald-400"
+              className="space-y-2 pl-4 list-disc marker:text-emerald-400/90"
             >
               {lines.map((l, lIdx) => (
-                <li key={lIdx} className="text-zinc-100">
+                <li key={lIdx} className="text-zinc-100/95 leading-[1.62]">
                   {renderInlineFormatting(l.replace(/^\s*[-*•]\s+/, ''))}
                 </li>
               ))}
@@ -452,7 +469,7 @@ function FormattedPlainText({ text }: { text: string }) {
         }
 
         return (
-          <p key={bIdx} className="text-zinc-100">
+          <p key={bIdx} className="text-zinc-100/95">
             {lines.map((line, lIdx) => (
               <React.Fragment key={lIdx}>
                 {lIdx > 0 && <br />}
@@ -531,8 +548,8 @@ function guessCodeFileName(lang: string, code: string): string {
 const CODE_COLORS = {
   plain: 'text-zinc-100',
   keyword: 'text-violet-300',
-  string: 'text-green-300',
-  number: 'text-orange-300',
+  string: 'text-emerald-300',
+  number: 'text-amber-300',
   func: 'text-sky-300',
   comment: 'text-zinc-500',
 } as const;
@@ -730,14 +747,16 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   }
 
   return (
-    <div className="rounded-xl border border-zinc-700 bg-black overflow-hidden">
-      <div className="flex items-center justify-between gap-2 bg-zinc-800 px-3 py-1.5 text-[11px] text-zinc-300">
-        <span className="truncate font-mono">{lang || 'código'}</span>
+    <div className="rounded-xl border border-zinc-800 bg-zinc-950/90 overflow-hidden shadow-inner">
+      <div className="flex items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/90 px-3 py-1.5 text-[11px] text-zinc-300">
+        <span className="truncate font-mono text-zinc-400">
+          {lang || 'código'}
+        </span>
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={copy}
-            className="rounded-md bg-zinc-700 hover:bg-zinc-600 px-2 py-0.5 text-zinc-100 transition"
+            className="rounded-md bg-zinc-800 hover:bg-zinc-700 px-2 py-0.5 text-zinc-100 transition"
           >
             {copied ? 'Copiado!' : 'Copiar'}
           </button>
@@ -751,7 +770,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
           </button>
         </div>
       </div>
-      <pre className="overflow-x-auto p-3 text-[12px] leading-relaxed text-zinc-100">
+      <pre className="overflow-x-auto p-3.5 text-[12.5px] leading-relaxed text-zinc-100">
         <code className="font-mono whitespace-pre text-zinc-100">
           {tokenizeCode(code, lang).map((t, i) =>
             t.kind === 'plain' ? (
@@ -771,7 +790,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
 function FormattedAssistantText({ text }: { text: string }) {
   const segments = splitCodeSegments(text);
   return (
-    <div className="space-y-2.5">
+    <div className="space-y-3">
       {segments.map((seg, i) =>
         seg.type === 'code' ? (
           <CodeBlock key={i} lang={seg.lang || ''} code={seg.content} />
@@ -913,6 +932,9 @@ export default function NemoAIPage() {
   const [memoryNotes, setMemoryNotes] = useState<string[]>([]);
   const [attachedFile, setAttachedFile] = useState<AttachedFile | null>(null);
 
+  const [responseLength, setResponseLength] =
+    useState<ResponseLengthMode>('short');
+
   const [autoVoice, setAutoVoice] = useState<boolean>(false);
   const [continuousVoice, setContinuousVoice] = useState<boolean>(false);
   const [speakingIndex, setSpeakingIndex] = useState<number | null>(null);
@@ -927,6 +949,8 @@ export default function NemoAIPage() {
   const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const spokenMsgKeyRef = useRef<string>('');
   const sendingTranscriptRef = useRef<boolean>(false);
+  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const audioObjectUrlRef = useRef<string | null>(null);
   const sendPromptRef = useRef<
     | ((
         promptText: string,
@@ -1009,6 +1033,21 @@ export default function NemoAIPage() {
   }, []);
 
   const stopSpeech = useCallback(() => {
+    if (audioPlayerRef.current) {
+      try {
+        audioPlayerRef.current.pause();
+        audioPlayerRef.current.currentTime = 0;
+        audioPlayerRef.current.onended = null;
+        audioPlayerRef.current.onerror = null;
+      } catch {}
+      audioPlayerRef.current = null;
+    }
+    if (audioObjectUrlRef.current) {
+      try {
+        URL.revokeObjectURL(audioObjectUrlRef.current);
+      } catch {}
+      audioObjectUrlRef.current = null;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -1074,7 +1113,11 @@ export default function NemoAIPage() {
       const cleanTranscript = capturedText.trim();
       capturedText = '';
 
-      if (cleanTranscript && !sendingTranscriptRef.current && sendPromptRef.current) {
+      if (
+        cleanTranscript &&
+        !sendingTranscriptRef.current &&
+        sendPromptRef.current
+      ) {
         sendingTranscriptRef.current = true;
         setInput('');
         void sendPromptRef
@@ -1116,13 +1159,19 @@ export default function NemoAIPage() {
     startContinuousRef.current = startContinuousRecognition;
   }, [startContinuousRecognition]);
 
-  const speakMessageText = useCallback(
-    (rawText: string, msgIndex: number | null = null) => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-      const cleaned = cleanTextForSpeech(rawText);
-      if (!cleaned) return;
+  const speakWithBrowserFallback = useCallback(
+    (cleaned: string, msgIndex: number | null) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        speakingRef.current = false;
+        setSpeakingIndex(null);
+        if (continuousVoiceRef.current) {
+          restartTimerRef.current = setTimeout(() => {
+            startContinuousRef.current?.();
+          }, 300);
+        }
+        return;
+      }
 
-      stopContinuousRecognition();
       try {
         window.speechSynthesis.cancel();
       } catch {}
@@ -1164,8 +1213,86 @@ export default function NemoAIPage() {
         finishSpeech();
       }
     },
-    [availableVoices, stopContinuousRecognition]
+    [availableVoices]
   );
+
+  const speakMessageText = useCallback(
+    async (rawText: string, msgIndex: number | null = null) => {
+      const cleaned = cleanTextForSpeech(rawText);
+      if (!cleaned) return;
+
+      stopContinuousRecognition();
+      stopSpeech();
+
+      speakingRef.current = true;
+      setSpeakingIndex(msgIndex);
+
+      try {
+        const res = await fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: cleaned.slice(0, 1200),
+            voice: 'pt-BR-AntonioNeural',
+          }),
+        });
+
+        if (res.ok) {
+          const contentType = res.headers.get('content-type') || '';
+          if (contentType.includes('audio')) {
+            const audioBlob = await res.blob();
+            if (audioBlob.size > 200) {
+              const objectUrl = URL.createObjectURL(audioBlob);
+              audioObjectUrlRef.current = objectUrl;
+
+              const player = new Audio(objectUrl);
+              audioPlayerRef.current = player;
+
+              let finished = false;
+              const finishAudio = () => {
+                if (finished) return;
+                finished = true;
+                if (audioObjectUrlRef.current === objectUrl) {
+                  try {
+                    URL.revokeObjectURL(objectUrl);
+                  } catch {}
+                  audioObjectUrlRef.current = null;
+                }
+                audioPlayerRef.current = null;
+                speakingRef.current = false;
+                setSpeakingIndex(null);
+                if (continuousVoiceRef.current) {
+                  restartTimerRef.current = setTimeout(() => {
+                    startContinuousRef.current?.();
+                  }, 300);
+                }
+              };
+
+              player.onended = finishAudio;
+              player.onerror = () => {
+                finishAudio();
+                speakWithBrowserFallback(cleaned, msgIndex);
+              };
+
+              await player.play();
+              return;
+            }
+          }
+        }
+      } catch {}
+
+      speakWithBrowserFallback(cleaned, msgIndex);
+    },
+    [stopContinuousRecognition, stopSpeech, speakWithBrowserFallback]
+  );
+
+  function handleToggleResponseLength() {
+    const next: ResponseLengthMode = responseLength === 'short' ? 'long' : 'short';
+    setResponseLength(next);
+    try {
+      window.localStorage.setItem(STORAGE_RESPONSE_LENGTH_KEY, next);
+    } catch {}
+  }
 
   function handleToggleAutoVoice() {
     const next = !autoVoice;
@@ -1239,6 +1366,13 @@ export default function NemoAIPage() {
         const savedVoice = window.localStorage.getItem(STORAGE_AUTO_VOICE_KEY);
         if (savedVoice === '1' && isMounted) {
           setAutoVoice(true);
+        }
+
+        const savedLen = window.localStorage.getItem(
+          STORAGE_RESPONSE_LENGTH_KEY
+        );
+        if ((savedLen === 'short' || savedLen === 'long') && isMounted) {
+          setResponseLength(savedLen);
         }
 
         const rawAccounts = window.localStorage.getItem(STORAGE_ACCOUNTS_KEY);
@@ -2059,6 +2193,11 @@ export default function NemoAIPage() {
       appendMemoryNote(currentUser.id, promptText);
     }
 
+    const stylePrefix =
+      responseLength === 'short'
+        ? '[Instrução de estilo: responda de forma direta, objetiva e curta, sem enrolação.]\n'
+        : '[Instrução de estilo: responda de forma completa, clara e bem explicada.]\n';
+
     try {
       const serverConvId = isUuid(currentConvId) ? currentConvId : null;
       let replyText = '';
@@ -2079,7 +2218,8 @@ export default function NemoAIPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          message: promptText,
+          message: `${stylePrefix}${promptText}`,
+          responseLength,
           messages: nextMessages.map((m) => ({
             role: m.role,
             content: m.content,
@@ -2265,7 +2405,7 @@ export default function NemoAIPage() {
         spokenMsgKeyRef.current !== msgKey
       ) {
         spokenMsgKeyRef.current = msgKey;
-        speakMessageText(replyText, finalMessages.length - 1);
+        void speakMessageText(replyText, finalMessages.length - 1);
       } else if (continuousVoiceRef.current) {
         restartTimerRef.current = setTimeout(() => {
           startContinuousRef.current?.();
@@ -2883,7 +3023,7 @@ export default function NemoAIPage() {
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
-        <header className="h-12 shrink-0 border-b border-zinc-800 bg-zinc-950 px-2.5 sm:px-4 flex items-center justify-between gap-2">
+        <header className="h-12 shrink-0 border-b border-zinc-800 bg-zinc-950/95 backdrop-blur px-2.5 sm:px-4 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
@@ -2898,6 +3038,25 @@ export default function NemoAIPage() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleToggleResponseLength}
+              title={
+                responseLength === 'short'
+                  ? 'Respostas CURTAS ativas (clique para respostas longas)'
+                  : 'Respostas LONGAS ativas (clique para respostas curtas)'
+              }
+              aria-label="Alternar tamanho da resposta"
+              className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium border transition ${
+                responseLength === 'short'
+                  ? 'bg-violet-500/15 border-violet-500/40 text-violet-300'
+                  : 'bg-zinc-900 border-zinc-700 text-zinc-200'
+              }`}
+            >
+              <AlignLeft className="w-3.5 h-3.5" />
+              <span>{responseLength === 'short' ? 'Curta' : 'Longa'}</span>
+            </button>
+
             <button
               type="button"
               onClick={handleToggleAutoVoice}
@@ -2980,24 +3139,21 @@ export default function NemoAIPage() {
                 {memoryActive ? 'Memória ∞' : 'Memória off'}
               </span>
             </button>
-
-            <span className="hidden sm:inline text-xs px-2.5 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300">
-              {mode}
-            </span>
           </div>
         </header>
 
         <main className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 py-4">
-          <div className="max-w-3xl mx-auto h-full flex flex-col space-y-3">
+          <div className="max-w-3xl mx-auto h-full flex flex-col space-y-4">
             {messages.length === 0 && !loading && !transcribing && (
-              <div className="my-auto flex flex-col items-center justify-center text-center text-zinc-400 px-2 py-8 space-y-2">
+              <div className="my-auto flex flex-col items-center justify-center text-center text-zinc-400 px-2 py-8 space-y-2.5">
                 <Bot className="w-8 h-8 text-emerald-400" />
                 <h2 className="text-base font-semibold text-zinc-100">
                   Como posso ajudar hoje?
                 </h2>
-                <p className="text-xs text-zinc-400">
-                  Escreve, envia uma foto para editar, gera imagens em HD, ativa
-                  resposta em áudio ou usa a conversa contínua.
+                <p className="text-xs text-zinc-400 max-w-md leading-relaxed">
+                  Escreve, envia uma foto para editar, gera imagens em HD,
+                  alterna entre respostas curtas ou longas ou usa a conversa
+                  contínua.
                 </p>
               </div>
             )}
@@ -3037,10 +3193,10 @@ export default function NemoAIPage() {
                   }`}
                 >
                   <div
-                    className={`max-w-[88%] sm:max-w-[75%] rounded-2xl px-3.5 py-2.5 text-sm break-words space-y-2 ${
+                    className={`max-w-[90%] sm:max-w-[78%] rounded-2xl px-4 py-3 text-sm break-words space-y-2.5 shadow-sm ${
                       msg.role === 'user'
-                        ? 'bg-emerald-500 text-zinc-950 font-medium whitespace-pre-wrap'
-                        : 'bg-zinc-900 text-zinc-100 border border-zinc-800'
+                        ? 'bg-emerald-500 text-zinc-950 font-medium whitespace-pre-wrap leading-relaxed'
+                        : 'bg-zinc-900/95 text-zinc-100 border border-zinc-800/90'
                     }`}
                   >
                     {resolvedImage && (
@@ -3153,10 +3309,10 @@ export default function NemoAIPage() {
                               }
                             } else {
                               unlockSpeechSynthesis();
-                              speakMessageText(textToShow, idx);
+                              void speakMessageText(textToShow, idx);
                             }
                           }}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-2.5 py-1 text-xs text-zinc-200 transition"
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700/80 px-2.5 py-1 text-xs text-zinc-200 transition"
                         >
                           {isThisSpeaking ? (
                             <>
