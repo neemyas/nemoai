@@ -886,10 +886,12 @@ async function generateOpenAiImage(
     };
   }
 
-  // Ordem de tentativa: modelo definido na Vercel -> gpt-image-1 -> gpt-image-1-mini
+  // gpt-image-1 (desligado em 23/10/2026), gpt-image-1-mini e gpt-image-1.5
+  // (desligados em 01/12/2026) NÃO existem mais na API.
+  // Ordem de tentativa: modelo definido na Vercel -> gpt-image-2 -> gpt-image-2.5-sunburst
   const candidateModels = Array.from(
     new Set(
-      [preferredModel, 'gpt-image-1', 'gpt-image-1-mini'].filter(
+      [preferredModel, 'gpt-image-2', 'gpt-image-2.5-sunburst'].filter(
         (m): m is string => Boolean(m)
       )
     )
@@ -931,8 +933,7 @@ async function generateOpenAiImage(
         if (isGptImage) {
           formData.append('size', 'auto');
           formData.append('quality', 'medium');
-          // input_fidelity só existe em gpt-image-1 / 1.5 (não no mini)
-          if (!/mini/i.test(modelName)) formData.append('input_fidelity', 'high');
+          // gpt-image-2 e 2.5 NÃO aceitam input_fidelity (já preservam a foto de entrada)
         } else if (isDalle) {
           formData.append('size', '1024x1024');
           formData.append('response_format', 'b64_json');
