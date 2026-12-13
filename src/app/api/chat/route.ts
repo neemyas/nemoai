@@ -845,6 +845,22 @@ async function searchRealWeb(
 }
 
 /* ---------------- PROVEDOR EXCLUSIVO DE IMAGEM E EDIÇÃO: OPENAI ---------------- */
+// Modelos gpt-image-* SEMPRE retornam base64 e NÃO aceitam `response_format`
+// (enviar esse parâmetro gera "Unknown parameter: 'response_format'").
+// DALL·E 2/3 foram descontinuados pela OpenAI, então não são mais usados como fallback.
+function friendlyOpenAiError(raw: string): string {
+  if (/must be verified|verify organization|organization.*verif/i.test(raw)) {
+    return 'Sua organização OpenAI ainda não está verificada para o modelo de imagem. Acesse platform.openai.com → Settings → Organization → General → "Verify Organization" (pagar créditos não substitui a verificação) e aguarde alguns minutos.';
+  }
+  if (/moderation_blocked|safety system|content_policy/i.test(raw)) {
+    return 'O filtro de segurança da OpenAI bloqueou esse pedido (muitas vezes acontece com fotos de pessoas reais ou celebridades). Tente descrever o cenário de outra forma, sem citar pessoas famosas.';
+  }
+  if (/billing|quota|insufficient/i.test(raw)) {
+    return 'A conta OpenAI está sem saldo/limite de billing. Verifique em platform.openai.com → Billing.';
+  }
+  return raw;
+}
+
 async function generateOpenAiImage(
   prompt: string,
   parsedImage?: { buf: Buffer; mimeType: string } | null
@@ -863,120 +879,116 @@ async function generateOpenAiImage(
     };
   }
 
-  // Lista ordenada com fallback automático caso a organização ainda não tenha verificação para gpt-image-1
-  const candidateModels = parsedImage
-    ? Array.from(
-        new Set(
-          [preferredModel, 'gpt-image-1', 'dall-e-2'].filter(
-            (m): m is string => Boolean(m)
-          )
-        )
-      )
-    : Array.from(
-        new Set(
-          [preferredModel, 'gpt-image-1', 'dall-e-3'].filter(
-            (m): m is string => Boolean(m)
-          )
-        )
-      );
+  if (parsedImage && /gif/i.test(parsedImage.mimeType)) {
+    return {
+      modelUsed: 'openai:none',
+      error: 'Formato GIF não é suportado para edição. Envie a foto em JPG, PNG ou WebP.',
+    };
+  }
 
-  let lastError = 'OpenAI não retornou imagem.';
-  let lastModel = `openai:${candidateModels[0] || 'gpt-image-1'}`;
+  // Ordem de tentativa: modelo definido na Vercel -> gpt-image-1 -> gpt-image-1-mini
+  const candidateModels = Array.from(
+    new Set(
+      [preferredModel, 'gpt-image-1', 'gpt-image-1-mini'].filter(
+        (m): m is string => Boolean(m)
+      )
+    )
+  );
+
+  const startedAt = Date.now();
+  const TOTAL_BUDGET_MS = 55_000; // maxDuration da rota é 60s
+  const errors: string[] = [];
+  let lastModel = `openai:${candidateModels[0]}`;
 
   for (const modelName of candidateModels) {
     lastModel = `openai:${modelName}`;
+    const remaining = TOTAL_BUDGET_MS - (Date.now() - startedAt);
+    if (remaining < 5_000) break;
+
+    const isGptImage = modelName.startsWith('gpt-image');
+    const isDalle = modelName.startsWith('dall-e');
+
     try {
+      let resp: Response;
+
       if (parsedImage) {
-        const ext = parsedImage.mimeType.includes('jpeg')
+        /* ---------- EDIÇÃO (/v1/images/edits) ---------- */
+        const ext = parsedImage.mimeType.includes('jpeg') || parsedImage.mimeType.includes('jpg')
           ? 'jpg'
           : parsedImage.mimeType.includes('webp')
             ? 'webp'
             : 'png';
+        const mime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+
         const formData = new FormData();
         formData.append('model', modelName);
-        formData.append('prompt', prompt.slice(0, 950));
-        if (modelName === 'dall-e-2') {
-          formData.append('size', '1024x1024');
-          formData.append('response_format', 'b64_json');
-        } else {
-          formData.append('size', 'auto');
-          formData.append('input_fidelity', 'high');
-        }
+        formData.append('prompt', prompt.slice(0, 3800));
         formData.append(
           'image',
-          new Blob([new Uint8Array(parsedImage.buf)], {
-            type: parsedImage.mimeType,
-          }),
+          new Blob([new Uint8Array(parsedImage.buf)], { type: mime }),
           `input.${ext}`
         );
+        if (isGptImage) {
+          formData.append('size', 'auto');
+          formData.append('quality', 'medium');
+          // input_fidelity só existe em gpt-image-1 / 1.5 (não no mini)
+          if (!/mini/i.test(modelName)) formData.append('input_fidelity', 'high');
+        } else if (isDalle) {
+          formData.append('size', '1024x1024');
+          formData.append('response_format', 'b64_json');
+        }
 
-        const resp = await fetch('https://api.openai.com/v1/images/edits', {
+        resp = await fetch('https://api.openai.com/v1/images/edits', {
           method: 'POST',
           headers: { Authorization: `Bearer ${apiKey}` },
-          signal: AbortSignal.timeout(48_000),
+          signal: AbortSignal.timeout(Math.min(remaining, 50_000)),
           body: formData,
         });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok) {
-          lastError =
-            data?.error?.message || `Erro OpenAI edit (${resp.status})`;
-          // Se o erro for modelo inexistente ou organização não verificada, tenta o próximo modelo
-          if (
-            /does not exist|not have access|verified|organization/i.test(
-              lastError
-            )
-          ) {
-            continue;
-          }
-          return { modelUsed: lastModel, error: lastError };
+      } else {
+        /* ---------- GERAÇÃO (/v1/images/generations) ---------- */
+        const payload: Record<string, unknown> = {
+          model: modelName,
+          prompt: prompt.slice(0, 3800),
+          size: '1024x1024',
+        };
+        if (isGptImage) {
+          payload.quality = 'medium';
+        } else if (isDalle) {
+          payload.response_format = 'b64_json';
+          if (modelName === 'dall-e-3') payload.quality = 'standard';
         }
-        const item = data?.data?.[0];
-        if (item?.b64_json) {
-          return {
-            dataUrl: `data:image/png;base64,${item.b64_json}`,
-            modelUsed: lastModel,
-          };
-        }
-        if (item?.url) {
-          return { dataUrl: item.url, modelUsed: lastModel };
-        }
-        lastError = 'OpenAI não retornou imagem editada.';
-        continue;
+
+        resp = await fetch('https://api.openai.com/v1/images/generations', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          signal: AbortSignal.timeout(Math.min(remaining, 50_000)),
+          body: JSON.stringify(payload),
+        });
       }
 
-      const payload: Record<string, unknown> = {
-        model: modelName,
-        prompt: prompt.slice(0, 3800),
-        size: '1024x1024',
-      };
-      if (modelName === 'dall-e-3') {
-        payload.response_format = 'b64_json';
-        payload.quality = 'standard';
-      } else if (modelName.startsWith('gpt-image')) {
-        payload.quality = 'medium';
-      }
-
-      const resp = await fetch('https://api.openai.com/v1/images/generations', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        signal: AbortSignal.timeout(35_000),
-        body: JSON.stringify(payload),
-      });
       const data = await resp.json().catch(() => ({}));
+
       if (!resp.ok) {
-        lastError = data?.error?.message || `Erro OpenAI (${resp.status})`;
+        const msg: string =
+          data?.error?.message || `Erro OpenAI (${resp.status})`;
+        errors.push(`[${modelName}] ${msg}`);
+        console.warn('[openai-image]', modelName, resp.status, msg);
+
+        // Só tenta o próximo modelo quando o problema é de acesso/modelo;
+        // erros de moderação, billing ou prompt não adiantam trocar de modelo.
         if (
-          /does not exist|not have access|verified|organization/i.test(
-            lastError
+          /does not exist|not have access|must be verified|verify|unknown model|deprecated|unsupported model/i.test(
+            msg
           )
         ) {
           continue;
         }
-        return { modelUsed: lastModel, error: lastError };
+        return { modelUsed: lastModel, error: friendlyOpenAiError(msg) };
       }
+
       const item = data?.data?.[0];
       if (item?.b64_json) {
         return {
@@ -987,14 +999,21 @@ async function generateOpenAiImage(
       if (item?.url) {
         return { dataUrl: item.url, modelUsed: lastModel };
       }
-      lastError = 'OpenAI não retornou imagem.';
+      errors.push(`[${modelName}] OpenAI não retornou imagem.`);
     } catch (err: unknown) {
-      lastError =
+      const msg =
         err instanceof Error ? err.message : 'Erro na requisição OpenAI.';
+      errors.push(`[${modelName}] ${msg}`);
+      console.warn('[openai-image] exceção', modelName, msg);
     }
   }
 
-  return { modelUsed: lastModel, error: lastError };
+  // Mostra o erro do PRIMEIRO modelo (o real), e não o do último fallback.
+  const first = errors[0] || 'OpenAI não retornou imagem.';
+  return {
+    modelUsed: lastModel,
+    error: friendlyOpenAiError(first.replace(/^\[[^\]]+\]\s*/, '')),
+  };
 }
 
 async function generateFalVideo(
