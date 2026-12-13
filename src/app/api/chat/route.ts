@@ -214,7 +214,7 @@ async function checkAndConsumeQuota(
       planId,
       reason:
         maxImages === 0
-          ? `A geração e edição de imagens por IA estão disponíveis nos planos pagos (Plus, Pro e Ultra). Faça upgrade para usar.`
+          ? 'Para gerar ou editar imagens por IA, é preciso aderir ao plano NemoAI Plus.'
           : `Suas ${maxImages} imagens diárias do plano ${planCfg.name} esgotaram hoje.`,
       nextImagesToday: imagesToday,
       nextVideosToday: videosToday,
@@ -854,7 +854,7 @@ async function generateOpenAiImage(
   error?: string;
 }> {
   const apiKey = process.env.OPENAI_API_KEY?.trim();
-  const modelName = process.env.OPENAI_IMAGE_MODEL?.trim() || 'gpt-image-1';
+  const modelName = process.env.OPENAI_IMAGE_MODEL?.trim() || 'gpt-image-1.5';
   if (!apiKey) {
     return {
       modelUsed: `openai:${modelName}`,
@@ -873,7 +873,7 @@ async function generateOpenAiImage(
       formData.append('model', modelName);
       formData.append('prompt', prompt);
       formData.append('size', 'auto');
-      if (/^gpt-image-1(?!-mini)/.test(modelName)) {
+      if (/^gpt-image-1(?:\.5)?(?!-mini)/.test(modelName)) {
         formData.append('input_fidelity', 'high');
       }
       formData.append(
