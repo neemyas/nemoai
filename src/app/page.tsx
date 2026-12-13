@@ -927,6 +927,21 @@ export default function NemoAIPage() {
   const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const spokenMsgKeyRef = useRef<string>('');
   const sendingTranscriptRef = useRef<boolean>(false);
+  const sendPromptRef = useRef<
+    | ((
+        promptText: string,
+        userBubbleText: string,
+        options?: {
+          imageSrc?: string;
+          attachmentName?: string;
+          filePayload?: AttachedFile | null;
+          wantsImageGen?: boolean;
+          wantsVideoGen?: boolean;
+        }
+      ) => Promise<void>)
+    | null
+  >(null);
+  const startContinuousRef = useRef<(() => void) | null>(null);
 
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
@@ -1003,57 +1018,6 @@ export default function NemoAIPage() {
     setSpeakingIndex(null);
   }, []);
 
-  const speakMessageText = useCallback(
-    (rawText: string, msgIndex: number | null = null) => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-      const cleaned = cleanTextForSpeech(rawText);
-      if (!cleaned) return;
-
-      stopContinuousRecognition();
-      try {
-        window.speechSynthesis.cancel();
-      } catch {}
-
-      const voicesNow =
-        availableVoices.length > 0
-          ? availableVoices
-          : window.speechSynthesis.getVoices() || [];
-      const { voice, pitch } = pickMalePortugueseVoice(voicesNow);
-
-      const utterance = new SpeechSynthesisUtterance(cleaned);
-      utterance.lang = 'pt-BR';
-      utterance.rate = 1.12;
-      utterance.pitch = pitch;
-      if (voice) utterance.voice = voice;
-
-      speakingRef.current = true;
-      setSpeakingIndex(msgIndex);
-
-      let finished = false;
-      const finishSpeech = () => {
-        if (finished) return;
-        finished = true;
-        speakingRef.current = false;
-        setSpeakingIndex(null);
-        if (continuousVoiceRef.current) {
-          restartTimerRef.current = setTimeout(() => {
-            startContinuousRecognition();
-          }, 300);
-        }
-      };
-
-      utterance.onend = finishSpeech;
-      utterance.onerror = finishSpeech;
-
-      try {
-        window.speechSynthesis.speak(utterance);
-      } catch {
-        finishSpeech();
-      }
-    },
-    [availableVoices, stopContinuousRecognition]
-  );
-
   const startContinuousRecognition = useCallback(() => {
     if (
       !continuousVoiceRef.current ||
@@ -1110,14 +1074,14 @@ export default function NemoAIPage() {
       const cleanTranscript = capturedText.trim();
       capturedText = '';
 
-      if (cleanTranscript && !sendingTranscriptRef.current) {
+      if (cleanTranscript && !sendingTranscriptRef.current && sendPromptRef.current) {
         sendingTranscriptRef.current = true;
         setInput('');
-        void sendPromptDirectly(cleanTranscript, `🎤 ${cleanTranscript}`).finally(
-          () => {
+        void sendPromptRef
+          .current(cleanTranscript, `🎤 ${cleanTranscript}`)
+          .finally(() => {
             sendingTranscriptRef.current = false;
-          }
-        );
+          });
         return;
       }
 
@@ -1129,7 +1093,7 @@ export default function NemoAIPage() {
         !sendingTranscriptRef.current
       ) {
         restartTimerRef.current = setTimeout(() => {
-          startContinuousRecognition();
+          startContinuousRef.current?.();
         }, 350);
       }
     };
@@ -1142,11 +1106,66 @@ export default function NemoAIPage() {
       setListeningContinuous(false);
       if (continuousVoiceRef.current) {
         restartTimerRef.current = setTimeout(() => {
-          startContinuousRecognition();
+          startContinuousRef.current?.();
         }, 600);
       }
     }
-  }, [stopContinuousRecognition]);
+  }, []);
+
+  useEffect(() => {
+    startContinuousRef.current = startContinuousRecognition;
+  }, [startContinuousRecognition]);
+
+  const speakMessageText = useCallback(
+    (rawText: string, msgIndex: number | null = null) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+      const cleaned = cleanTextForSpeech(rawText);
+      if (!cleaned) return;
+
+      stopContinuousRecognition();
+      try {
+        window.speechSynthesis.cancel();
+      } catch {}
+
+      const voicesNow =
+        availableVoices.length > 0
+          ? availableVoices
+          : window.speechSynthesis.getVoices() || [];
+      const { voice, pitch } = pickMalePortugueseVoice(voicesNow);
+
+      const utterance = new SpeechSynthesisUtterance(cleaned);
+      utterance.lang = 'pt-BR';
+      utterance.rate = 1.12;
+      utterance.pitch = pitch;
+      if (voice) utterance.voice = voice;
+
+      speakingRef.current = true;
+      setSpeakingIndex(msgIndex);
+
+      let finished = false;
+      const finishSpeech = () => {
+        if (finished) return;
+        finished = true;
+        speakingRef.current = false;
+        setSpeakingIndex(null);
+        if (continuousVoiceRef.current) {
+          restartTimerRef.current = setTimeout(() => {
+            startContinuousRef.current?.();
+          }, 300);
+        }
+      };
+
+      utterance.onend = finishSpeech;
+      utterance.onerror = finishSpeech;
+
+      try {
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        finishSpeech();
+      }
+    },
+    [availableVoices, stopContinuousRecognition]
+  );
 
   function handleToggleAutoVoice() {
     const next = !autoVoice;
@@ -2249,7 +2268,7 @@ export default function NemoAIPage() {
         speakMessageText(replyText, finalMessages.length - 1);
       } else if (continuousVoiceRef.current) {
         restartTimerRef.current = setTimeout(() => {
-          startContinuousRecognition();
+          startContinuousRef.current?.();
         }, 300);
       }
     } catch {
@@ -2267,11 +2286,13 @@ export default function NemoAIPage() {
 
       if (continuousVoiceRef.current) {
         restartTimerRef.current = setTimeout(() => {
-          startContinuousRecognition();
+          startContinuousRef.current?.();
         }, 450);
       }
     }
   }
+
+  sendPromptRef.current = sendPromptDirectly;
 
   async function handleSend(e?: React.FormEvent) {
     if (e) e.preventDefault();
@@ -3128,7 +3149,7 @@ export default function NemoAIPage() {
                             if (isThisSpeaking) {
                               stopSpeech();
                               if (continuousVoiceRef.current) {
-                                startContinuousRecognition();
+                                startContinuousRef.current?.();
                               }
                             } else {
                               unlockSpeechSynthesis();
