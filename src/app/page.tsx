@@ -121,6 +121,16 @@ const STORAGE_MEMORY_KEY = 'nemoai_memory_indefinite_v2';
 const STORAGE_AUTO_VOICE_KEY = 'nemoai_auto_voice_v1';
 const STORAGE_RESPONSE_LENGTH_KEY = 'nemoai_response_length_v1';
 
+const OWNER_PROFILE_CONTEXT = [
+  'Perfil do usuário: Neemias Rocha (apelido Nemo / artista MC NEMINHO), 35 anos, mora em Uberlândia, MG.',
+  'Formação: Análise e Desenvolvimento de Sistemas e Engenharia de Software.',
+  'Áreas e projetos: desenvolvimento web/mobile/TV (Next.js, React, Android/Kotlin, Roku), streaming (Nemo streaming / NemoSTM Network), produção musical (MC NEMINHO) e gestão de projetos.',
+].join(' ');
+
+function isPaidPlan(plan: PlanId): boolean {
+  return plan !== 'free';
+}
+
 function getConvStorageKey(userId: string) {
   return `nemoai_convs_${userId}_v2`;
 }
@@ -154,37 +164,14 @@ function pickMalePortugueseVoice(
   const pool = ptVoices.length > 0 ? ptVoices : voices;
 
   const maleKeywords = [
-    'antonio',
-    'antônio',
-    'daniel',
-    'felipe',
-    'ricardo',
-    'mateus',
-    'lucas',
-    'bruno',
-    'pedro',
-    'rafael',
-    'joao',
-    'joão',
-    'male',
-    'masculino',
-    'homem',
-    'man',
+    'antonio', 'antônio', 'daniel', 'felipe', 'ricardo', 'mateus',
+    'lucas', 'bruno', 'pedro', 'rafael', 'joao', 'joão', 'male',
+    'masculino', 'homem', 'man',
   ];
 
   const femaleKeywords = [
-    'francisca',
-    'maria',
-    'luciana',
-    'camila',
-    'vitoria',
-    'vitória',
-    'helena',
-    'fernanda',
-    'female',
-    'feminino',
-    'mulher',
-    'woman',
+    'francisca', 'maria', 'luciana', 'camila', 'vitoria', 'vitória',
+    'helena', 'fernanda', 'female', 'feminino', 'mulher', 'woman',
   ];
 
   const scored = pool
@@ -366,15 +353,27 @@ function renderLinkNode(
   if (!isSafeUrl(cleanHref)) {
     return <React.Fragment key={key}>{label}</React.Fragment>;
   }
+
+  let shortLabel = label;
+  try {
+    const u = new URL(cleanHref);
+    const pathPart = u.pathname && u.pathname !== '/' ? u.pathname : '';
+    const trimmedPath =
+      pathPart.length > 26 ? `${pathPart.slice(0, 24)}…` : pathPart;
+    shortLabel = `${u.hostname.replace(/^www\./, '')}${trimmedPath}`;
+  } catch {}
+
   return (
     <a
       key={key}
       href={cleanHref}
       target="_blank"
       rel="noopener noreferrer"
-      className="underline decoration-emerald-400/60 underline-offset-4 text-emerald-300 hover:text-emerald-200 break-all transition"
+      title={cleanHref}
+      className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[12.5px] font-medium text-emerald-300 hover:bg-emerald-500/20 hover:text-emerald-200 break-all transition"
     >
-      {label}
+      <span>{shortLabel}</span>
+      <ExternalLink className="w-3 h-3 shrink-0 opacity-80" />
     </a>
   );
 }
@@ -409,7 +408,10 @@ function renderInlineFormatting(text: string): React.ReactNode[] {
 
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
-        <strong key={idx} className="font-semibold text-white tracking-[-0.01em]">
+        <strong
+          key={idx}
+          className="font-semibold text-white tracking-[-0.01em]"
+        >
           {part.slice(2, -2)}
         </strong>
       );
@@ -426,12 +428,19 @@ function renderInlineFormatting(text: string): React.ReactNode[] {
       );
     }
 
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
+    // Remove asteriscos residuais isolados que não formam negrito válido
+    const cleanedAsterisks = part.replace(/\*+/g, '');
+    return <React.Fragment key={idx}>{cleanedAsterisks}</React.Fragment>;
   });
 }
 
 function FormattedPlainText({ text }: { text: string }) {
-  const blocks = text.split(/\n{2,}/);
+  const normalized = text
+    .replace(/\r\n/g, '\n')
+    .replace(/^\s*\*\s+/gm, '• ')
+    .replace(/^\s*-\s+/gm, '• ');
+
+  const blocks = normalized.split(/\n{2,}/);
 
   return (
     <div className="space-y-3 text-[14.5px] leading-[1.68] tracking-[-0.005em] text-zinc-100">
@@ -444,7 +453,7 @@ function FormattedPlainText({ text }: { text: string }) {
           return (
             <div
               key={bIdx}
-              className="text-[13px] font-semibold uppercase tracking-wider text-emerald-300/95 pt-1"
+              className="text-[13px] font-semibold uppercase tracking-wider text-emerald-300 pt-1.5 border-b border-zinc-800/80 pb-1"
             >
               {renderInlineFormatting(headingMatch[1])}
             </div>
@@ -452,16 +461,16 @@ function FormattedPlainText({ text }: { text: string }) {
         }
 
         const lines = trimmed.split('\n');
-        const isBulletGroup = lines.every((l) => /^\s*[-*•]\s+/.test(l));
+        const isBulletGroup = lines.every((l) => /^\s*[•*-]\s+/.test(l));
         if (isBulletGroup) {
           return (
             <ul
               key={bIdx}
-              className="space-y-2 pl-4 list-disc marker:text-emerald-400/90"
+              className="space-y-1.5 pl-4 list-disc marker:text-emerald-400"
             >
               {lines.map((l, lIdx) => (
-                <li key={lIdx} className="text-zinc-100/95 leading-[1.62]">
-                  {renderInlineFormatting(l.replace(/^\s*[-*•]\s+/, ''))}
+                <li key={lIdx} className="text-zinc-100/95 leading-[1.6]">
+                  {renderInlineFormatting(l.replace(/^\s*[•*-]\s+/, ''))}
                 </li>
               ))}
             </ul>
@@ -469,14 +478,34 @@ function FormattedPlainText({ text }: { text: string }) {
         }
 
         return (
-          <p key={bIdx} className="text-zinc-100/95">
-            {lines.map((line, lIdx) => (
-              <React.Fragment key={lIdx}>
-                {lIdx > 0 && <br />}
-                {renderInlineFormatting(line.replace(/^#{1,4}\s+/, ''))}
-              </React.Fragment>
-            ))}
-          </p>
+          <div key={bIdx} className="space-y-1.5 text-zinc-100/95">
+            {lines.map((line, lIdx) => {
+              const cleanLine = line.replace(/^#{1,4}\s+/, '').trim();
+              if (!cleanLine) return null;
+
+              // Detecta linhas do tipo "[1] https://..." ou "1. Título"
+              const sourceLineMatch = cleanLine.match(/^(\[\d+\])\s*(.*)$/);
+              if (sourceLineMatch) {
+                return (
+                  <div
+                    key={lIdx}
+                    className="flex flex-wrap items-center gap-1.5 text-[13px] text-zinc-300"
+                  >
+                    <span className="font-mono text-xs text-emerald-400">
+                      {sourceLineMatch[1]}
+                    </span>
+                    {renderInlineFormatting(sourceLineMatch[2])}
+                  </div>
+                );
+              }
+
+              return (
+                <p key={lIdx} className="leading-[1.65]">
+                  {renderInlineFormatting(cleanLine)}
+                </p>
+              );
+            })}
+          </div>
         );
       })}
     </div>
@@ -883,11 +912,11 @@ const MODELS = [
 ];
 
 const QUICK_MODES = [
-  { id: 'Código', label: 'Código', icon: Terminal },
-  { id: 'Rotina', label: 'Rotina', icon: Calendar },
-  { id: 'Estudos', label: 'Estudos', icon: BookOpen },
-  { id: 'Imagem', label: 'Imagem', icon: ImagePlus },
-  { id: 'Vídeo', label: 'Vídeo', icon: Video },
+  { id: 'Código', label: 'Código', icon: Terminal, paidOnly: false },
+  { id: 'Rotina', label: 'Rotina', icon: Calendar, paidOnly: false },
+  { id: 'Estudos', label: 'Estudos', icon: BookOpen, paidOnly: false },
+  { id: 'Imagem', label: 'Imagem', icon: ImagePlus, paidOnly: true },
+  { id: 'Vídeo', label: 'Vídeo', icon: Video, paidOnly: true },
 ];
 
 export default function NemoAIPage() {
@@ -1336,6 +1365,13 @@ export default function NemoAIPage() {
     }
   }
 
+  function openPaidFeaturePrompt(featureLabel: string) {
+    setQuotaNotice(
+      `Geração de ${featureLabel} está disponível apenas nos planos pagos (a partir do Plus). O plano Free não inclui geração de imagens ou vídeos.`
+    );
+    setPlansModalOpen(true);
+  }
+
   useEffect(() => {
     return () => {
       stopContinuousRecognition();
@@ -1516,7 +1552,6 @@ export default function NemoAIPage() {
     } catch {}
   }
 
-  // Sincroniza mensagens ativas com a conversa correspondente na lista e no localStorage
   useEffect(() => {
     if (!currentUser || !currentConvId || messages.length === 0) return;
     setConversations((prev) => {
@@ -1596,11 +1631,15 @@ export default function NemoAIPage() {
         getMemoryNotesKey(currentUser.id)
       );
       const parsedNotes: string[] = rawNotes ? JSON.parse(rawNotes) : [];
-      setMemoryNotes(Array.isArray(parsedNotes) ? parsedNotes : []);
+      setMemoryNotes(
+        Array.isArray(parsedNotes) && parsedNotes.length > 0
+          ? parsedNotes
+          : [OWNER_PROFILE_CONTEXT]
+      );
     } catch {
       setConversations([]);
       setDeletedConvIds([]);
-      setMemoryNotes([]);
+      setMemoryNotes([OWNER_PROFILE_CONTEXT]);
     }
 
     loadRemoteConversations(currentUser, excludedIds);
@@ -1702,7 +1741,10 @@ export default function NemoAIPage() {
     const clean = text.trim();
     if (!clean) return;
     setMemoryNotes((prev) => {
-      const next = [...prev.slice(-39), clean];
+      const base = prev.includes(OWNER_PROFILE_CONTEXT)
+        ? prev
+        : [OWNER_PROFILE_CONTEXT, ...prev];
+      const next = [...base.slice(-49), clean];
       try {
         window.localStorage.setItem(
           getMemoryNotesKey(userId),
@@ -2091,7 +2133,6 @@ export default function NemoAIPage() {
   async function handleSelectConversation(conv: Conversation) {
     stopSpeech();
 
-    // Garante que a conversa atual seja salva antes de sair dela
     if (currentUser && currentConvId && messages.length > 0) {
       const savedCurrent = conversations.map((c) =>
         c.id === currentConvId
@@ -2226,6 +2267,16 @@ export default function NemoAIPage() {
   ) {
     if (!currentUser) return;
 
+    if (options?.wantsImageGen && !isPaidPlan(currentPlan)) {
+      openPaidFeaturePrompt('imagens');
+      return;
+    }
+
+    if (options?.wantsVideoGen && !isPaidPlan(currentPlan)) {
+      openPaidFeaturePrompt('vídeos');
+      return;
+    }
+
     unlockSpeechSynthesis();
     stopContinuousRecognition();
     stopSpeech();
@@ -2275,8 +2326,12 @@ export default function NemoAIPage() {
 
     const stylePrefix =
       responseLength === 'short'
-        ? '[Instrução de estilo: responda de forma direta, objetiva e curta, sem enrolação.]\n'
-        : '[Instrução de estilo: responda de forma completa, clara e bem explicada.]\n';
+        ? '[Instrução de estilo: responda de forma direta, objetiva e curta, sem enrolação, sem usar asteriscos soltos.]\n'
+        : '[Instrução de estilo: responda de forma completa, clara e bem explicada, sem usar asteriscos soltos.]\n';
+
+    const enrichedMemoryNotes = memoryActive
+      ? Array.from(new Set([OWNER_PROFILE_CONTEXT, ...memoryNotes]))
+      : [];
 
     try {
       const serverConvId = isUuid(currentConvId) ? currentConvId : null;
@@ -2300,6 +2355,7 @@ export default function NemoAIPage() {
         body: JSON.stringify({
           message: `${stylePrefix}${promptText}`,
           responseLength,
+          plan: currentPlan,
           messages: nextMessages.map((m) => ({
             role: m.role,
             content: m.content,
@@ -2313,11 +2369,11 @@ export default function NemoAIPage() {
             : options?.wantsImageGen
               ? 'Imagem'
               : mode,
-          generateImage: Boolean(options?.wantsImageGen),
+          generateImage: Boolean(options?.wantsImageGen && isPaidPlan(currentPlan)),
           imageDataUrl: options?.imageSrc,
           memoryEnabled: memoryActive,
           memoryIndefinite: memoryActive,
-          memoryNotes: memoryActive ? memoryNotes : [],
+          memoryNotes: enrichedMemoryNotes,
           file:
             options?.filePayload && !options.imageSrc
               ? {
@@ -2347,42 +2403,42 @@ export default function NemoAIPage() {
         const noticeMsg =
           typeof data?.reply === 'string' && data.reply.trim()
             ? data.reply.trim()
-            : 'As tuas 3 imagens diárias do plano Grátis esgotaram hoje. Escolhe um plano para continuar.';
+            : 'Esse recurso está disponível apenas nos planos pagos (a partir do Plus).';
         setQuotaNotice(noticeMsg);
         setTimeout(() => {
           setPlansModalOpen(true);
-        }, 900);
+        }, 700);
       }
 
-      generatedImageSrc =
-        (typeof data?.imageUrl === 'string' ? data.imageUrl : undefined) ||
-        (typeof data?.image === 'string' ? data.image : undefined) ||
-        (typeof data?.dataUrl === 'string' ? data.dataUrl : undefined) ||
-        (typeof data?.base64 === 'string'
-          ? `data:image/png;base64,${data.base64}`
-          : undefined);
+      if (isPaidPlan(currentPlan)) {
+        generatedImageSrc =
+          (typeof data?.imageUrl === 'string' ? data.imageUrl : undefined) ||
+          (typeof data?.image === 'string' ? data.image : undefined) ||
+          (typeof data?.dataUrl === 'string' ? data.dataUrl : undefined) ||
+          (typeof data?.base64 === 'string'
+            ? `data:image/png;base64,${data.base64}`
+            : undefined);
 
-      generatedDownloadUrl =
-        typeof data?.downloadUrl === 'string' ? data.downloadUrl : undefined;
+        generatedDownloadUrl =
+          typeof data?.downloadUrl === 'string' ? data.downloadUrl : undefined;
+
+        generatedVideoSrc =
+          typeof data?.videoUrl === 'string' ? data.videoUrl : undefined;
+
+        generatedVideoDownloadUrl =
+          typeof data?.videoDownloadUrl === 'string'
+            ? data.videoDownloadUrl
+            : undefined;
+      }
 
       generatedFileUrl =
-        typeof data?.fileUrl === 'string'
-          ? data.fileUrl
-          : generatedDownloadUrl;
+        typeof data?.fileUrl === 'string' ? data.fileUrl : undefined;
 
       generatedFileName =
         typeof data?.fileName === 'string' ? data.fileName : undefined;
 
       generatedFileMimeType =
         typeof data?.fileMimeType === 'string' ? data.fileMimeType : undefined;
-
-      generatedVideoSrc =
-        typeof data?.videoUrl === 'string' ? data.videoUrl : undefined;
-
-      generatedVideoDownloadUrl =
-        typeof data?.videoDownloadUrl === 'string'
-          ? data.videoDownloadUrl
-          : undefined;
 
       if (
         typeof data?.youtubeVideoId === 'string' &&
@@ -2520,6 +2576,30 @@ export default function NemoAIPage() {
     if ((!rawText && !attachedFile) || loading || transcribing || !currentUser)
       return;
 
+    const isImageFile = Boolean(
+      attachedFile && attachedFile.type.startsWith('image/')
+    );
+    const wantsImageGen =
+      mode === 'Imagem' ||
+      /^\/?(imagem|gerar imagem|crie uma imagem|gera uma imagem|envie uma imagem|mande uma imagem)\b/i.test(
+        rawText
+      );
+    const wantsVideoGen =
+      mode === 'Vídeo' ||
+      /^\/?(video|vídeo|gerar video|gerar vídeo|crie um video|crie um vídeo)\b/i.test(
+        rawText
+      );
+
+    if (wantsImageGen && !isPaidPlan(currentPlan)) {
+      openPaidFeaturePrompt('imagens');
+      return;
+    }
+
+    if (wantsVideoGen && !isPaidPlan(currentPlan)) {
+      openPaidFeaturePrompt('vídeos');
+      return;
+    }
+
     unlockSpeechSynthesis();
     const currentFile = attachedFile;
     const activeMode = mode;
@@ -2558,16 +2638,6 @@ export default function NemoAIPage() {
       }
       return;
     }
-
-    const isImageFile = Boolean(
-      currentFile && currentFile.type.startsWith('image/')
-    );
-    const wantsImageGen =
-      activeMode === 'Imagem' ||
-      /^\/?(imagem|gerar imagem|crie uma imagem|gera uma imagem|envie uma imagem|mande uma imagem)\b/i.test(
-        rawText
-      );
-    const wantsVideoGen = activeMode === 'Vídeo';
 
     let combinedMessage = rawText;
 
@@ -2795,7 +2865,7 @@ export default function NemoAIPage() {
               <div className="flex items-center gap-2">
                 <Crown className="w-5 h-5 text-amber-400" />
                 <h2 className="text-base sm:text-lg font-semibold text-white">
-                  Planos NemoAI — Mais imagens HD e vídeos
+                  Planos NemoAI — Imagens e vídeos nos planos pagos
                 </h2>
               </div>
               <button
@@ -2929,7 +2999,7 @@ export default function NemoAIPage() {
                             disabled
                             className="w-full rounded-lg py-2 text-xs font-semibold bg-zinc-900 text-zinc-500 cursor-default"
                           >
-                            Incluído
+                            Apenas chat
                           </button>
                         ) : (
                           <div className="space-y-1.5">
@@ -3096,7 +3166,9 @@ export default function NemoAIPage() {
             <span
               className={memoryActive ? 'text-emerald-400' : 'text-zinc-500'}
             >
-              {memoryActive ? 'Memória ON' : 'Memória OFF'}
+              {memoryActive
+                ? `Memória ON (${memoryNotes.length})`
+                : 'Memória OFF'}
             </span>
           </div>
         </div>
@@ -3231,9 +3303,9 @@ export default function NemoAIPage() {
                   Como posso ajudar hoje?
                 </h2>
                 <p className="text-xs text-zinc-400 max-w-md leading-relaxed">
-                  Escreve, envia uma foto para editar, gera imagens em HD,
-                  alterna entre respostas curtas ou longas ou usa a conversa
-                  contínua.
+                  Escreve, envia uma foto, alterna entre respostas curtas ou
+                  longas ou usa a conversa contínua. Imagens e vídeos ficam
+                  liberados a partir do plano Plus.
                 </p>
               </div>
             )}
@@ -3244,12 +3316,18 @@ export default function NemoAIPage() {
                   ? extractMarkdownImage(msg.content)
                   : { cleanText: msg.content, imageUrl: undefined };
               const resolvedImage =
-                msg.imageSrc ||
-                (msg.role === 'assistant' ? parsed.imageUrl : undefined);
+                isPaidPlan(currentPlan)
+                  ? msg.imageSrc ||
+                    (msg.role === 'assistant' ? parsed.imageUrl : undefined)
+                  : msg.role === 'user'
+                    ? msg.imageSrc
+                    : undefined;
               const textToShow =
                 msg.role === 'assistant' ? parsed.cleanText : msg.content;
               const isGeneratedAssistantImage =
-                msg.role === 'assistant' && Boolean(resolvedImage);
+                msg.role === 'assistant' &&
+                Boolean(resolvedImage) &&
+                isPaidPlan(currentPlan);
               const imgAlt = msg.attachmentName || 'Imagem gerada pelo NemoAI';
               const imgDownloadHref = resolvedImage
                 ? buildDownloadHref(resolvedImage, msg.downloadUrl)
@@ -3273,7 +3351,7 @@ export default function NemoAIPage() {
                   }`}
                 >
                   <div
-                    className={`max-w-[90%] sm:max-w-[78%] rounded-2xl px-4 py-3 text-sm break-words space-y-2.5 shadow-sm ${
+                    className={`max-w-[92%] sm:max-w-[80%] rounded-2xl px-4 py-3 text-sm break-words space-y-2.5 shadow-sm ${
                       msg.role === 'user'
                         ? 'bg-emerald-500 text-zinc-950 font-medium whitespace-pre-wrap leading-relaxed'
                         : 'bg-zinc-900/95 text-zinc-100 border border-zinc-800/90'
@@ -3314,7 +3392,7 @@ export default function NemoAIPage() {
                       </div>
                     )}
 
-                    {msg.videoSrc && (
+                    {msg.videoSrc && isPaidPlan(currentPlan) && (
                       <div className="space-y-2">
                         <video
                           src={msg.videoSrc}
@@ -3451,19 +3529,29 @@ export default function NemoAIPage() {
             {QUICK_MODES.map((item) => {
               const Icon = item.icon;
               const active = mode === item.id;
+              const locked = item.paidOnly && !isPaidPlan(currentPlan);
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setMode(active ? 'Padrão' : item.id)}
+                  onClick={() => {
+                    if (locked) {
+                      openPaidFeaturePrompt(item.label.toLowerCase());
+                      return;
+                    }
+                    setMode(active ? 'Padrão' : item.id);
+                  }}
                   className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition shrink-0 ${
                     active
                       ? 'bg-emerald-500 text-zinc-950'
-                      : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800 border border-zinc-800'
+                      : locked
+                        ? 'bg-zinc-900/70 text-zinc-500 hover:text-amber-300 border border-zinc-800/80'
+                        : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800 border border-zinc-800'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" />
                   <span>{item.label}</span>
+                  {locked && <Crown className="w-3 h-3 text-amber-400/80" />}
                 </button>
               );
             })}
