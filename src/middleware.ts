@@ -12,6 +12,7 @@ export function middleware(req: NextRequest) {
   if (
     pathname.startsWith("/_next") ||
     pathname.startsWith("/api/auth") ||
+    pathname === "/api/bot-reply" ||
     pathname === "/favicon.ico"
   ) {
     return NextResponse.next();
