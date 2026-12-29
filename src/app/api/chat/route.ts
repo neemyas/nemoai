@@ -98,6 +98,17 @@ Você é um programador sênior que entrega código pronto para usar. Regras obr
 6. Se o usuário não disser a stack, assuma: Next.js (App Router) com TypeScript, Supabase, Groq e Vercel. Comentários e explicações em português do Brasil.
 7. Nunca invente APIs, pacotes ou nomes de campos. Se não tiver certeza, diga.`;
 
+const FORMAT_RULES = `
+# FORMATAÇÃO DA RESPOSTA (obrigatório)
+- Comece respondendo direto ao que foi perguntado, sem introdução longa.
+- Parágrafos curtos (1 a 3 frases), separados por uma linha em branco. Nunca entregue um blocão de texto.
+- Vários itens, opções ou passos: use lista, um item por linha, com "- " ou "1. ", "2. " etc.
+- **Negrito** só em palavras-chave, valores e nomes importantes. Não abuse.
+- Título com "## " só em respostas longas com mais de um assunto. Em resposta curta, nenhum título.
+- Comparação com vários dados: tabela em markdown simples.
+- Não repita a pergunta, não termine com frases genéricas e não invente link.
+`;
+
 const UNLIMITED_EMAILS = new Set(['neemyasrocha@gmail.com']);
 const isUnlimitedUser = (email?: string) =>
   Boolean(email && UNLIMITED_EMAILS.has(email.trim().toLowerCase()));
@@ -1716,7 +1727,7 @@ ${live.text}
     const apiMessages: ChatMessageItem[] = [
       {
         role: 'system',
-        content: `Você é o NemoAI. Seu criador é ${CREATOR_NAME}, programador e desenvolvedor. Escreve em português do Brasil, direto e sem enrolação.${visionRules}${fileRules}${liveRules}${codeMode ? '' : lengthRules}${devRules}\n\n# AGORA\n${live.text}`,
+        content: `Você é o NemoAI. Seu criador é ${CREATOR_NAME}, programador e desenvolvedor. Escreve em português do Brasil, direto e sem enrolação.${codeMode ? '' : FORMAT_RULES}${visionRules}${fileRules}${liveRules}${codeMode ? '' : lengthRules}${devRules}\n\n# AGORA\n${live.text}`,
       },
       ...(hasFile ? [] : fitHistory(history)),
     ];

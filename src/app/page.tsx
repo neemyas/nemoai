@@ -558,7 +558,7 @@ function renderLinkNode(
 
 function renderInlineFormatting(text: string): React.ReactNode[] {
   const tokenRegex =
-    /(\[[^\]]+\]\((?:https?:\/\/)[^\s)]+\)|https?:\/\/[^\s<>()]+|\*\*[^*]+\*\*|`[^`]+`)/g;
+    /(\[[^\]]+\]\((?:https?:\/\/)[^\s)]+\)|https?:\/\/[^\s<>()]+|\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g;
   const parts = text.split(tokenRegex);
 
   return parts.map((part, idx) => {
@@ -581,6 +581,27 @@ function renderInlineFormatting(text: string): React.ReactNode[] {
           {renderLinkNode(cleanUrl, cleanUrl, `${idx}-a`)}
           {trailingPunct}
         </React.Fragment>
+      );
+    }
+
+    if (part.startsWith('***') && part.endsWith('***') && part.length > 6) {
+      return (
+        <strong key={idx} className="font-semibold italic text-white">
+          {part.slice(3, -3)}
+        </strong>
+      );
+    }
+
+    if (
+      part.startsWith('*') &&
+      part.endsWith('*') &&
+      !part.startsWith('**') &&
+      part.length > 2
+    ) {
+      return (
+        <em key={idx} className="italic text-zinc-100">
+          {part.slice(1, -1)}
+        </em>
       );
     }
 
@@ -612,78 +633,184 @@ function renderInlineFormatting(text: string): React.ReactNode[] {
 }
 
 function FormattedPlainText({ text }: { text: string }) {
-  const normalized = text
-    .replace(/\r\n/g, '\n')
-    .replace(/^\s*\*\s+/gm, '• ')
-    .replace(/^\s*-\s+/gm, '• ');
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const blocks: React.ReactNode[] = [];
+  let paragraph: string[] = [];
+  let bullets: string[] = [];
+  let numbers: string[] = [];
+  let quote: string[] = [];
+  let table: string[][] = [];
 
-  const blocks = normalized.split(/\n{2,}/);
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    const joined = paragraph.join(' ').replace(/\s+/g, ' ').trim();
+    if (joined) {
+      blocks.push(
+        <p key={`p-${blocks.length}`} className="leading-[1.7] text-zinc-100/95">
+          {renderInlineFormatting(joined)}
+        </p>
+      );
+    }
+    paragraph = [];
+  };
+  const flushBullets = () => {
+    if (!bullets.length) return;
+    const items = bullets;
+    blocks.push(
+      <ul key={`ul-${blocks.length}`} className="space-y-1.5 pl-5 list-disc marker:text-emerald-400">
+        {items.map((item, i) => (
+          <li key={i} className="leading-[1.65] text-zinc-100/95">
+            {renderInlineFormatting(item)}
+          </li>
+        ))}
+      </ul>
+    );
+    bullets = [];
+  };
+  const flushNumbers = () => {
+    if (!numbers.length) return;
+    const items = numbers;
+    blocks.push(
+      <ol key={`ol-${blocks.length}`} className="space-y-1.5 pl-5 list-decimal marker:text-emerald-400 marker:font-semibold">
+        {items.map((item, i) => (
+          <li key={i} className="leading-[1.65] text-zinc-100/95">
+            {renderInlineFormatting(item)}
+          </li>
+        ))}
+      </ol>
+    );
+    numbers = [];
+  };
+  const flushQuote = () => {
+    if (!quote.length) return;
+    const joined = quote.join(' ');
+    blocks.push(
+      <blockquote key={`q-${blocks.length}`} className="border-l-2 border-emerald-500/60 pl-3 italic text-zinc-300 leading-[1.65]">
+        {renderInlineFormatting(joined)}
+      </blockquote>
+    );
+    quote = [];
+  };
+  const flushTable = () => {
+    if (!table.length) return;
+    const rows = table;
+    const [head, ...body] = rows;
+    blocks.push(
+      <div key={`t-${blocks.length}`} className="overflow-x-auto rounded-xl border border-zinc-800">
+        <table className="w-full text-left text-[13px]">
+          <thead className="bg-zinc-800/80 text-zinc-100">
+            <tr>
+              {head.map((cell, i) => (
+                <th key={i} className="px-3 py-2 font-semibold">
+                  {renderInlineFormatting(cell)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {body.map((row, r) => (
+              <tr key={r} className="border-t border-zinc-800">
+                {row.map((cell, i) => (
+                  <td key={i} className="px-3 py-2 text-zinc-200">
+                    {renderInlineFormatting(cell)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+    table = [];
+  };
+  const flushAll = () => {
+    flushParagraph();
+    flushBullets();
+    flushNumbers();
+    flushQuote();
+    flushTable();
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+
+    if (!line) {
+      flushAll();
+      continue;
+    }
+
+    const heading = line.match(/^#{1,4}\s+(.*)$/);
+    if (heading) {
+      flushAll();
+      blocks.push(
+        <div
+          key={`h-${blocks.length}`}
+          className="pt-1 text-[15px] font-semibold text-white"
+        >
+          {renderInlineFormatting(heading[1].trim())}
+        </div>
+      );
+      continue;
+    }
+
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(line)) {
+      flushAll();
+      blocks.push(<hr key={`hr-${blocks.length}`} className="border-zinc-800" />);
+      continue;
+    }
+
+    const isTableRow = line.startsWith('|') && line.endsWith('|');
+    const isTableDivider = /^\|?[\s:|-]+\|?$/.test(line) && line.includes('-');
+    if (isTableRow) {
+      if (isTableDivider) continue;
+      flushParagraph();
+      flushBullets();
+      flushNumbers();
+      flushQuote();
+      table.push(
+        line.slice(1, -1).split('|').map((cell) => cell.trim())
+      );
+      continue;
+    }
+    flushTable();
+
+    const bullet = line.match(/^(?:[-*•])\s+(.*)$/);
+    if (bullet) {
+      flushParagraph();
+      flushNumbers();
+      flushQuote();
+      bullets.push(bullet[1].trim());
+      continue;
+    }
+
+    const numbered = line.match(/^\d{1,3}[.)]\s+(.*)$/);
+    if (numbered) {
+      flushParagraph();
+      flushBullets();
+      flushQuote();
+      numbers.push(numbered[1].trim());
+      continue;
+    }
+
+    const quoted = line.match(/^>\s?(.*)$/);
+    if (quoted) {
+      flushParagraph();
+      flushBullets();
+      flushNumbers();
+      quote.push(quoted[1].trim());
+      continue;
+    }
+
+    flushBullets();
+    flushNumbers();
+    flushQuote();
+    paragraph.push(line);
+  }
+  flushAll();
 
   return (
     <div className="space-y-3 text-[14.5px] leading-[1.68] tracking-[-0.005em] text-zinc-100">
-      {blocks.map((block, bIdx) => {
-        const trimmed = block.trim();
-        if (!trimmed) return null;
-
-        const headingMatch = trimmed.match(/^#{1,4}\s+(.*)$/);
-        if (headingMatch) {
-          return (
-            <div
-              key={bIdx}
-              className="text-[13px] font-semibold uppercase tracking-wider text-emerald-300 pt-1.5 border-b border-zinc-800/80 pb-1"
-            >
-              {renderInlineFormatting(headingMatch[1])}
-            </div>
-          );
-        }
-
-        const lines = trimmed.split('\n');
-        const isBulletGroup = lines.every((l) => /^\s*[•*-]\s+/.test(l));
-        if (isBulletGroup) {
-          return (
-            <ul
-              key={bIdx}
-              className="space-y-1.5 pl-4 list-disc marker:text-emerald-400"
-            >
-              {lines.map((l, lIdx) => (
-                <li key={lIdx} className="text-zinc-100/95 leading-[1.6]">
-                  {renderInlineFormatting(l.replace(/^\s*[•*-]\s+/, ''))}
-                </li>
-              ))}
-            </ul>
-          );
-        }
-
-        return (
-          <div key={bIdx} className="space-y-1.5 text-zinc-100/95">
-            {lines.map((line, lIdx) => {
-              const cleanLine = line.replace(/^#{1,4}\s+/, '').trim();
-              if (!cleanLine) return null;
-
-              const sourceLineMatch = cleanLine.match(/^(\[\d+\])\s*(.*)$/);
-              if (sourceLineMatch) {
-                return (
-                  <div
-                    key={lIdx}
-                    className="flex flex-wrap items-center gap-1.5 text-[13px] text-zinc-300"
-                  >
-                    <span className="font-mono text-xs text-emerald-400">
-                      {sourceLineMatch[1]}
-                    </span>
-                    {renderInlineFormatting(sourceLineMatch[2])}
-                  </div>
-                );
-              }
-
-              return (
-                <p key={lIdx} className="leading-[1.65]">
-                  {renderInlineFormatting(cleanLine)}
-                </p>
-              );
-            })}
-          </div>
-        );
-      })}
+      {blocks}
     </div>
   );
 }
@@ -1447,9 +1574,19 @@ export default function NemoAIPage() {
       setSpeakingIndex(msgIndex);
 
       try {
+        const sbAuth = getSupabaseBrowserClient();
+        const { data: sessionData } = sbAuth
+          ? await sbAuth.auth.getSession()
+          : { data: null };
+        const accessToken = sessionData?.session?.access_token;
         const res = await fetch('/api/tts', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(accessToken
+              ? { Authorization: `Bearer ${accessToken}` }
+              : {}),
+          },
           body: JSON.stringify({
             text: cleaned.slice(0, 1200),
             voice: 'pt-BR-AntonioNeural',
@@ -2575,8 +2712,8 @@ export default function NemoAIPage() {
 
     const stylePrefix =
       responseLength === 'short'
-        ? '[Instrução de estilo: responda de forma direta, objetiva e curta, sem enrolação, sem usar asteriscos soltos.]\n'
-        : '[Instrução de estilo: responda de forma completa, clara e bem explicada, sem usar asteriscos soltos.]\n';
+        ? '[Instrução de estilo: responda direto e curto, com parágrafos curtos separados por linha em branco; use lista com - ou 1. quando houver vários itens e **negrito** só no essencial.]\n'
+        : '[Instrução de estilo: responda completo e bem explicado, organizado em parágrafos curtos separados por linha em branco; use ## título só em respostas longas, listas com - ou 1. para itens/passos e **negrito** só no essencial.]\n';
 
     const enrichedMemoryNotes = memoryActive
       ? Array.from(new Set([OWNER_PROFILE_CONTEXT, ...memoryNotes]))
@@ -3743,24 +3880,29 @@ export default function NemoAIPage() {
             })}
 
             {(loading || transcribing || listeningContinuous) && (
-              <div className="flex justify-start">
-                <div className="rounded-2xl bg-zinc-900 border border-zinc-800 px-3.5 py-2.5 text-xs text-zinc-300 flex items-center gap-2.5">
-                  {(transcribing || loading) && (
-                    <span
-                      aria-hidden="true"
-                      className="inline-block w-4 h-4 rounded-full border-2 border-emerald-500/30 border-t-emerald-400 animate-spin"
-                    />
-                  )}
-                  <span className={loading && loadingKind ? 'animate-pulse' : ''}>
+              <div className="flex justify-start" aria-live="polite">
+                <div className="rounded-2xl rounded-bl-md bg-zinc-900 border border-zinc-800 px-4 py-3 text-sm text-zinc-200 flex items-center gap-2.5 shadow-sm">
+                  <span className="font-medium">
                     {transcribing
-                      ? 'Ouvindo e transcrevendo áudio...'
+                      ? 'Ouvindo e transcrevendo áudio'
                       : loading
                         ? loadingKind === 'image'
-                          ? 'Estamos gerando sua imagem... isso pode levar até 1 minuto.'
+                          ? 'NemoAI está criando sua imagem'
                           : loadingKind === 'video'
-                            ? 'Estamos gerando seu vídeo... isso pode levar alguns instantes.'
-                            : 'Pensando...'
-                        : 'Conversa contínua: ouvindo você falar...'}
+                            ? 'NemoAI está criando seu vídeo'
+                            : 'NemoAI está digitando'
+                        : 'Conversa contínua: ouvindo você falar'}
+                  </span>
+                  <span className="flex items-center gap-1" aria-hidden="true">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-bounce" />
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-bounce"
+                      style={{ animationDelay: '150ms' }}
+                    />
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-bounce"
+                      style={{ animationDelay: '300ms' }}
+                    />
                   </span>
                 </div>
               </div>
