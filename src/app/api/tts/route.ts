@@ -8,8 +8,10 @@ import { getVerifiedUser } from '@/lib/auth-server';
 
 export const maxDuration = 30;
 
-// Eldrin: barítono britânico. Para trocar, defina ELEVENLABS_VOICE_ID na Vercel.
-const DEFAULT_VOICE_ID = '6WwXjDDEMyNmFG95zycZ';
+// George: voz padrão (premade) masculina britânica, liberada no plano
+// gratuito da ElevenLabs via API. Vozes da biblioteca (ex.: Eldrin)
+// exigem plano pago e retornam erro em conta gratuita.
+const DEFAULT_VOICE_ID = 'JBFqnCBsd6RMkjVDRZzb';
 
 export async function POST(req: NextRequest) {
   const apiKey = process.env.ELEVENLABS_API_KEY?.trim();
@@ -34,9 +36,9 @@ export async function POST(req: NextRequest) {
   }
 
   const voiceId = process.env.ELEVENLABS_VOICE_ID?.trim() || DEFAULT_VOICE_ID;
-  try {
-    const resp = await fetch(
-      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?output_format=mp3_44100_128`,
+  const synthesize = (id: string) =>
+    fetch(
+      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(id)}/stream?output_format=mp3_44100_128`,
       {
         method: 'POST',
         headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json' },
@@ -53,6 +55,15 @@ export async function POST(req: NextRequest) {
         }),
       }
     );
+  try {
+    let resp = await synthesize(voiceId);
+    if (!resp.ok && voiceId !== DEFAULT_VOICE_ID) {
+      const firstRaw = (await resp.clone().text().catch(() => '')).slice(0, 500);
+      if (/library voices|paid_plan_required|upgrade your subscription/i.test(firstRaw)) {
+        console.warn('[tts] voz configurada exige plano pago; usando voz padrão gratuita');
+        resp = await synthesize(DEFAULT_VOICE_ID);
+      }
+    }
     if (!resp.ok || !resp.body) {
       const raw = (await resp.text().catch(() => '')).slice(0, 500);
       console.error('[tts]', resp.status, raw.slice(0, 300));

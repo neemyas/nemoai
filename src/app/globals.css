@@ -24,3 +24,20 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+@keyframes jarvis-ring {
+  0% { transform: scale(0.72); opacity: 0.75; }
+  70% { transform: scale(1.25); opacity: 0; }
+  100% { transform: scale(1.25); opacity: 0; }
+}
+@keyframes jarvis-core {
+  0%, 100% { transform: scale(1); filter: brightness(1); }
+  50% { transform: scale(1.12); filter: brightness(1.35); }
+}
+@keyframes jarvis-spin-slow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.jarvis-ring { animation: jarvis-ring 2.2s ease-out infinite; }
+.jarvis-core { animation: jarvis-core 1.6s ease-in-out infinite; }
+.jarvis-spin-slow { animation: jarvis-spin-slow 9s linear infinite; }

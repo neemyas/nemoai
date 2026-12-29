@@ -1134,6 +1134,33 @@ function FormattedAssistantText({ text }: { text: string }) {
   );
 }
 
+function JarvisOrb({ label }: { label: string }) {
+  return (
+    <div
+      className="pointer-events-none fixed bottom-36 right-4 z-40 flex flex-col items-center gap-2 sm:bottom-40 sm:right-8"
+      aria-live="polite"
+    >
+      <div className="relative h-20 w-20 sm:h-24 sm:w-24">
+        <span className="jarvis-ring absolute inset-0 rounded-full border-2 border-sky-400/70" />
+        <span
+          className="jarvis-ring absolute inset-0 rounded-full border border-emerald-400/60"
+          style={{ animationDelay: '700ms' }}
+        />
+        <span
+          className="jarvis-ring absolute inset-0 rounded-full border border-cyan-300/50"
+          style={{ animationDelay: '1400ms' }}
+        />
+        <span className="jarvis-spin-slow absolute inset-1 rounded-full border border-dashed border-sky-300/50" />
+        <span className="absolute inset-3 rounded-full border border-sky-400/40 bg-sky-500/10 shadow-[0_0_35px_rgba(56,189,248,0.45)]" />
+        <span className="jarvis-core absolute inset-[26%] rounded-full bg-gradient-to-br from-cyan-200 via-sky-400 to-emerald-500 shadow-[0_0_30px_rgba(56,189,248,0.85)]" />
+      </div>
+      <span className="rounded-full border border-sky-500/40 bg-zinc-950/90 px-3 py-1 text-[11px] font-medium text-sky-200 shadow-lg">
+        {label}
+      </span>
+    </div>
+  );
+}
+
 function YouTubePiPPlayer({
   videoId,
   url,
@@ -4095,6 +4122,24 @@ export default function NemoAIPage() {
           </form>
         </div>
       </div>
+
+      {(loading || transcribing || listeningContinuous || recording || speakingIndex !== null) && (
+        <JarvisOrb
+          label={
+            speakingIndex !== null
+              ? 'Falando...'
+              : listeningContinuous || recording
+                ? 'Ouvindo você...'
+                : transcribing
+                  ? 'Transcrevendo áudio...'
+                  : loadingKind === 'image'
+                    ? 'Criando sua imagem...'
+                    : loadingKind === 'video'
+                      ? 'Criando seu vídeo...'
+                      : 'NemoAI está digitando...'
+          }
+        />
+      )}
 
       {activePiPVideo && (
         <YouTubePiPPlayer
