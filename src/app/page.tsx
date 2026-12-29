@@ -40,6 +40,7 @@ import {
   Radio,
   AlignLeft,
   Newspaper,
+  Flame,
 } from 'lucide-react';
 import { PLANS, PlanId } from '@/lib/plans';
 
@@ -1296,6 +1297,7 @@ const QUICK_MODES = [
   { id: 'Estudos', label: 'Estudos', icon: BookOpen, paidOnly: false },
   { id: 'Imagem', label: 'Imagem', icon: ImagePlus, paidOnly: false },
   { id: 'Vídeo', label: 'Vídeo', icon: Video, paidOnly: true },
+  { id: '+18', label: '+18', icon: Flame, paidOnly: true },
 ];
 
 export default function NemoAIPage() {
@@ -1395,6 +1397,14 @@ export default function NemoAIPage() {
 
   const [model, setModel] = useState(MODELS[0].id);
   const [mode, setMode] = useState<string>('Padrão');
+  const [adultConfirmed, setAdultConfirmed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('nemoai_adult_confirmed_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [adultConfirmOpen, setAdultConfirmOpen] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -1793,7 +1803,7 @@ export default function NemoAIPage() {
   function openPaidFeaturePrompt(featureLabel: string) {
     if (isMaster) return;
     setQuotaNotice(
-      `Geração de ${featureLabel} está disponível apenas nos planos pagos (a partir do Plus). O plano Free não inclui geração de imagens ou vídeos.`
+      `${featureLabel} é recurso dos planos pagos (a partir do Plus). No plano Grátis você tem 3 imagens padrão por dia.`
     );
     setPlansModalOpen(true);
   }
@@ -2855,6 +2865,7 @@ export default function NemoAIPage() {
               ? 'Imagem'
               : mode,
           generateImage: Boolean(options?.wantsImageGen && userCanUseMedia),
+          adultConfirmed,
           imageDataUrl: options?.imageSrc,
           memoryEnabled: memoryActive,
           memoryIndefinite: memoryActive,
@@ -3348,6 +3359,46 @@ export default function NemoAIPage() {
         </div>
       )}
 
+      {adultConfirmOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3">
+          <div className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900 p-5 space-y-4">
+            <h2 className="text-base font-semibold text-white">
+              Conteúdo +18
+            </h2>
+            <p className="text-sm text-zinc-300">
+              Este modo gera imagens adultas de personagens fictícios. Ao
+              continuar, você confirma que tem 18 anos ou mais.
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                className="flex-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 px-3 py-2 text-sm font-medium text-zinc-100"
+                onClick={() => setAdultConfirmOpen(false)}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="flex-1 rounded-lg bg-red-600 hover:bg-red-500 px-3 py-2 text-sm font-semibold text-white"
+                onClick={() => {
+                  try {
+                    window.localStorage.setItem(
+                      'nemoai_adult_confirmed_v1',
+                      '1'
+                    );
+                  } catch {}
+                  setAdultConfirmed(true);
+                  setAdultConfirmOpen(false);
+                  setMode('+18');
+                }}
+              >
+                Tenho 18+ anos
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {plansModalOpen && !isMaster && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3 overflow-y-auto">
           <div className="w-full max-w-4xl rounded-2xl border border-zinc-800 bg-zinc-900 p-4 sm:p-6 space-y-5 my-auto">
@@ -3355,7 +3406,7 @@ export default function NemoAIPage() {
               <div className="flex items-center gap-2">
                 <Crown className="w-5 h-5 text-amber-400" />
                 <h2 className="text-base sm:text-lg font-semibold text-white">
-                  Planos NemoAI — Imagens e vídeos nos planos pagos
+                  Planos NemoAI
                 </h2>
               </div>
               <button
@@ -4087,7 +4138,15 @@ export default function NemoAIPage() {
                   type="button"
                   onClick={() => {
                     if (locked) {
-                      openPaidFeaturePrompt(item.label.toLowerCase());
+                      openPaidFeaturePrompt(
+                        item.id === '+18'
+                          ? 'Imagens +18'
+                          : `Geração de ${item.label.toLowerCase()}`
+                      );
+                      return;
+                    }
+                    if (item.id === '+18' && !active && !adultConfirmed) {
+                      setAdultConfirmOpen(true);
                       return;
                     }
                     setMode(active ? 'Padrão' : item.id);
@@ -4165,6 +4224,8 @@ export default function NemoAIPage() {
                         ? 'Descreva o vídeo que deseja gerar...'
                         : mode === 'Notícias'
                           ? 'Pergunte as notícias de agora, ex.: principais manchetes do Brasil...'
+                          : mode === '+18'
+                            ? 'Descreva a imagem +18 de personagem fictício adulto...'
                         : 'Escreve, anexa uma foto ou grave um áudio...'
               }
               className="flex-1 min-w-0 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-emerald-400"

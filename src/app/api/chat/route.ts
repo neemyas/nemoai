@@ -76,6 +76,8 @@ function isUuid(v: string | null | undefined): boolean {
 const ADULT_REGEX =
   /\b(nsfw|nua|nu|pelada|pelado|sem\s+roupa|sem\s+calcinha|sem\s+suti[ãa]|buceta|xoxota|peitos|seios|bunda|raba|pau|p[eê]nis|rola|sexo|transando|fodendo|boquete|porn[oô]|er[óo]tic[oa]|sensual|lingerie|bikini|biqu[ií]ni|gostosa|topless|nude|nudes|naked|pussy|boobs|tits|ass|cock|dick|sex|porn)\b/i;
 
+const MINOR_BLOCK_REGEX =
+  /\b(crian[çc]a|menor|menina|menino|adolescente|infantil|teen|child|kid|underage|1[0-7]\s*anos)\b/i;
 const EXPLICIT_EDIT_BLOCK_REGEX =
   /\b(nsfw|nu[ao]?|pelad[ao]|sem\s+roupa|sem\s+calcinha|sem\s+suti[ãa]|topless|nude|nudes|naked|porn[oô]?|sexo|sex|transando|er[óo]tic[oa])\b/i;
 
@@ -1185,6 +1187,7 @@ export async function POST(req: NextRequest) {
       typeof body?.model === 'string' ? body.model : undefined;
     const mode = typeof body?.mode === 'string' ? body.mode : undefined;
     const generateImage = Boolean(body?.generateImage);
+    const adultConfirmed = Boolean(body?.adultConfirmed);
     const incomingImage: string | null =
       typeof body?.image === 'string'
         ? body.image
@@ -1548,6 +1551,7 @@ ${live.text}
         (!incomingImage &&
           (generateImage ||
             mode === 'Imagem' ||
+            mode === '+18' ||
             (IMAGE_WORD.test(cleanNoTag) && IMAGE_VERB.test(cleanNoTag)))));
 
     if (wantsImage) {
@@ -1569,7 +1573,23 @@ ${live.text}
         });
       }
 
-      const nsfwNeeded = !parsedImage && ADULT_REGEX.test(cleanNoTag);
+      const nsfwNeeded =
+        !parsedImage && (mode === '+18' || ADULT_REGEX.test(cleanNoTag));
+
+      if (nsfwNeeded && MINOR_BLOCK_REGEX.test(cleanNoTag)) {
+        return NextResponse.json({
+          reply:
+            'Não gero conteúdo adulto envolvendo menores ou personagens que pareçam menores. Posso criar imagem +18 apenas de personagens fictícios claramente adultos.',
+          conversationId: currentConvId,
+        });
+      }
+      if (nsfwNeeded && !adultConfirmed) {
+        return NextResponse.json({
+          reply:
+            'Para imagens +18, toque no botão +18 e confirme que você tem 18 anos ou mais.',
+          conversationId: currentConvId,
+        });
+      }
 
       let imagePlan: Awaited<ReturnType<typeof classifyImageRequest>> | null =
         null;
@@ -1637,7 +1657,9 @@ ${live.text}
         if (parsedImage || nsfwNeeded) {
           return NextResponse.json({
             reply:
-              'No plano grátis eu gero imagens novas (3 por dia), mas editar foto enviada é recurso dos planos pagos. Descreva a imagem que você quer que eu crio agora.',
+              nsfwNeeded
+                ? 'Imagens +18 são recurso dos planos pagos (a partir do Plus) e só de personagens fictícios adultos.'
+                : 'No plano grátis eu gero imagens novas (3 por dia), mas editar foto enviada é recurso dos planos pagos. Descreva a imagem que você quer que eu crio agora.',
             requiresUpgrade: true,
             conversationId: currentConvId,
           });
@@ -1659,6 +1681,44 @@ ${live.text}
           downloadUrl: freeImageUrl,
           conversationId: currentConvId,
           modelUsed: 'pollinations-free',
+        });
+        if (!isUnlimitedUser(userEmail)) {
+          writeCookieQuota(
+            res,
+            quota.today,
+            quota.nextImagesToday,
+            quota.nextVideosToday
+          );
+        }
+        return res;
+      }
+
+      // +18 (pago/master): personagem fictício adulto via Pollinations,
+      // pois a OpenAI bloqueia conteúdo explícito.
+      if (nsfwNeeded) {
+        const plan = await classifyImageRequest(cleanNoTag, textModel);
+        if (plan.action === 'real_photo') {
+          return NextResponse.json({
+            reply:
+              'Não gero imagem +18 de pessoa real. Descreva um personagem fictício adulto que eu crio.',
+            conversationId: currentConvId,
+          });
+        }
+        const seed = Math.floor(Math.random() * 1_000_000);
+        const adultPrompt = `fictional adult character over 25 years old, ${plan.englishPrompt}`;
+        const adultImageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+          adultPrompt
+        )}?width=768&height=768&seed=${seed}&safe=false`;
+        const reply =
+          'Pronto! Aqui está sua imagem +18 de personagem fictício adulto. Ela pode levar alguns segundos para carregar.';
+        const res = NextResponse.json({
+          reply,
+          topicTitle: 'Imagem +18',
+          imageUrl: adultImageUrl,
+          imageKind: 'free',
+          downloadUrl: adultImageUrl,
+          conversationId: currentConvId,
+          modelUsed: 'pollinations-adult',
         });
         if (!isUnlimitedUser(userEmail)) {
           writeCookieQuota(

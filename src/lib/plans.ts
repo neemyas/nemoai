@@ -48,6 +48,7 @@ export const PLANS: Record<PlanId, PlanConfig> = {
       'Tudo do plano Grátis',
       '20 imagens/dia em HD',
       'Download direto ilimitado das imagens',
+      'Imagens +18 de personagens fictícios adultos',
       'Acesso aos modelos fortes (Llama 70B)',
     ],
   },
