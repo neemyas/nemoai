@@ -719,8 +719,9 @@ async function classifyImageRequest(
   "englishPrompt": "detailed photorealistic English prompt describing the exact person/celebrity facial features, clothing, and scene if ai_generate"
 }
 Rules:
-- Use "real_photo" ONLY when the user wants an actual existing real-world photograph of a person, celebrity, athlete, place, or event WITHOUT an invented/fictional costume, action, or mashup (e.g. "foto da Anitta", "foto do Pelé").
-- Use "ai_generate" whenever the user asks for a custom scene, outfit, mashup, pose, or fantasy/fictional situation (e.g. "Pelé com um chapéu de cowboy", "Anitta na lua", "crie uma imagem de...").
+- Use "real_photo" whenever the request names real people, celebrities, athletes, places, or events, even two real people together in a normal pose (e.g. "foto da Anitta", "Gustavo Lima abraçado com Silvio Santos", "Neymar com a camisa do Brasil"). AI generators cannot reproduce real faces, so real people must be searched as real photos first.
+- Use "ai_generate" only for invented/fictional subjects, fantasy situations, impossible costumes/scenes, or when the user explicitly asks to draw/illustrate/create art (e.g. "um robô na lua", "desenhe um castelo", "Pelé de cowboy montado num dinossauro").
+- In "englishPrompt", NEVER ask to reproduce a named real person's face. Describe generic people matching the scene instead (ages, genders, clothing, pose), with no celebrity names.
 Return ONLY the JSON object, no markdown.`,
         },
         { role: 'user', content: rawRequest },
@@ -755,6 +756,31 @@ Return ONLY the JSON object, no markdown.`,
     searchQuery: rawRequest,
     englishPrompt: `photorealistic portrait, ${rawRequest}, natural lighting, sharp focus`,
   };
+}
+
+async function searchWikimediaImages(query: string): Promise<string[]> {
+  try {
+    const url =
+      'https://commons.wikimedia.org/w/api.php?action=query&generator=search' +
+      `&gsrsearch=${encodeURIComponent(query)}&gsrnamespace=6&gsrlimit=8` +
+      '&prop=imageinfo&iiprop=url%7Cmime&iiurlwidth=900&format=json';
+    const resp = await fetch(url, {
+      signal: AbortSignal.timeout(10_000),
+      headers: { 'User-Agent': 'NemoAI/1.0 (assistente de IA)' },
+    });
+    if (!resp.ok) return [];
+    const data = await resp.json();
+    const pages = Object.values(data?.query?.pages || {}) as Array<{
+      imageinfo?: Array<{ thumburl?: string; url?: string; mime?: string }>;
+    }>;
+    return pages
+      .map((pg) => pg.imageinfo?.[0])
+      .filter((info) => info && /^image\/(jpeg|png|webp)$/.test(info.mime || ''))
+      .map((info) => info!.thumburl || info!.url || '')
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 async function resolveFirstWorkingImageUrl(
@@ -1545,15 +1571,30 @@ ${live.text}
 
       const nsfwNeeded = !parsedImage && ADULT_REGEX.test(cleanNoTag);
 
+      let imagePlan: Awaited<ReturnType<typeof classifyImageRequest>> | null =
+        null;
+      let realPhotoMissedSubject = '';
       if (!parsedImage && !nsfwNeeded) {
         const plan = await classifyImageRequest(cleanNoTag, textModel);
+        imagePlan = plan;
 
         if (plan.action === 'real_photo') {
-          const live = await searchRealWeb(
-            `${plan.searchQuery} foto retrato`,
-            true
-          );
-          const realImageUrl = await resolveFirstWorkingImageUrl(live.images);
+          const attempts = [
+            `${plan.searchQuery} foto`,
+            `${plan.correctedSubject} juntos foto`,
+            plan.correctedSubject,
+          ];
+          let live = await searchRealWeb(attempts[0], true);
+          let realImageUrl = await resolveFirstWorkingImageUrl(live.images);
+          for (const q of attempts.slice(1)) {
+            if (realImageUrl) break;
+            live = await searchRealWeb(q, true);
+            realImageUrl = await resolveFirstWorkingImageUrl(live.images);
+          }
+          if (!realImageUrl) {
+            const wiki = await searchWikimediaImages(plan.correctedSubject);
+            realImageUrl = await resolveFirstWorkingImageUrl(wiki);
+          }
 
           if (realImageUrl) {
             const reply = `Foto real encontrada: ${plan.correctedSubject}`;
@@ -1569,6 +1610,7 @@ ${live.text}
               modelUsed: 'tavily-real-photo',
             });
           }
+          realPhotoMissedSubject = plan.correctedSubject;
         }
       }
 
@@ -1600,13 +1642,15 @@ ${live.text}
             conversationId: currentConvId,
           });
         }
-        const plan = await classifyImageRequest(cleanNoTag, textModel);
+        const plan =
+          imagePlan || (await classifyImageRequest(cleanNoTag, textModel));
         const seed = Math.floor(Math.random() * 1_000_000);
         const freeImageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
           plan.englishPrompt
         )}?width=768&height=768&seed=${seed}&safe=true`;
-        const reply =
-          'Pronto! Aqui está sua imagem gratuita. Ela pode levar alguns segundos para carregar.';
+        const reply = realPhotoMissedSubject
+          ? `Não encontrei uma foto real de ${realPhotoMissedSubject} na internet, então criei uma imagem ilustrativa genérica da cena — não são as pessoas de verdade, porque a IA gratuita não reproduz rostos reais. Ela pode levar alguns segundos para carregar.`
+          : 'Pronto! Aqui está sua imagem gratuita. Ela pode levar alguns segundos para carregar.';
         const res = NextResponse.json({
           reply,
           topicTitle: buildTopicTitle(cleanNoTag, reply),
@@ -1648,7 +1692,8 @@ ${live.text}
           if (t) promptEn = t;
         } catch {}
       } else {
-        const plan = await classifyImageRequest(cleanNoTag, textModel);
+        const plan =
+          imagePlan || (await classifyImageRequest(cleanNoTag, textModel));
         promptEn = plan.englishPrompt;
       }
 
