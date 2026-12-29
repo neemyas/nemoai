@@ -1166,7 +1166,7 @@ const IMAGE_WORD =
 const IMAGE_VERB =
   /\b(gera|gerar|gere|faz|fazer|fa[cç]a|cria|criar|crie|desenha|manda|mandar|mande|envia|enviar|envie|quero|preciso|mostra|mostrar|mostre|monta)\b/i;
 const PHOTO_EDIT_PHRASE =
-  /\b(tira|tire|remove|remova|apaga|apague|adiciona|adicione|acrescenta|acrescente|p[oõ]e|ponha|bota|bote|fundo|cen[aá]rio|roupa|cabelo|[óo]culos|barba|deixa\s+(?:mais|menos|eu|a\s+foto)|me\s+coloque|me\s+coloca|coloque\s+eu|coloca\s+eu|ao\s+lado\s+d[eo]|junto\s+com|junto\s+d[eo]|edita|edite|editar|altera|altere|troca|troque|muda|mude|transforma|transforme|faz\s+eu|fa[cç]a\s+eu|montagem|igual\s+como\s+pe[çc]o)\b/i;
+  /\b(tira|tire|remove|remova|apaga|apague|adiciona|adicione|acrescenta|acrescente|p[oõ]e|ponha|bota|bote|coloca|coloque|vest\w+|usa|use|usando|fundo|cen[aá]rio|roupa|cabelo|[óo]culos|barba|chap[eé]u|bon[eé]|deixa\s+(?:mais|menos|eu|a\s+foto)|me\s+coloque|me\s+coloca|coloque\s+eu|coloca\s+eu|em\s+mim|na\s+(?:minha\s+)?foto|nessa\s+foto|ao\s+lado\s+d[eo]|junto\s+com|junto\s+d[eo]|edita|edite|editar|altera|altere|troca|troque|muda|mude|transforma|transforme|faz\s+eu|fa[cç]a\s+eu|montagem|igual\s+como\s+pe[çc]o)\b/i;
 const FILE_REQUEST_REGEX =
   /\b(pdf|arquivo|documento\s+para\s+baixar|baixar\s+em|em\s+pdf|gera\s+um\s+pdf|cria\s+um\s+pdf|envia\s+em\s+pdf|manda\s+em\s+pdf|planilha|csv|txt|json|markdown|\.pdf|\.csv|\.txt|\.json|\.md)\b/i;
 
@@ -1659,7 +1659,7 @@ ${live.text}
             reply:
               nsfwNeeded
                 ? 'Imagens +18 são recurso dos planos pagos (a partir do Plus) e só de personagens fictícios adultos.'
-                : 'No plano grátis eu gero imagens novas (3 por dia), mas editar foto enviada é recurso dos planos pagos. Descreva a imagem que você quer que eu crio agora.',
+                : 'Editar a foto que você enviou é recurso dos planos pagos (a partir do Plus) e do master. No grátis eu crio imagens novas a partir da descrição (3 por dia).',
             requiresUpgrade: true,
             conversationId: currentConvId,
           });
@@ -1868,7 +1868,7 @@ ${live.text}
       : textModel;
 
     const visionRules = incomingImage
-      ? `\n\n# FOTO ANEXADA\nO usuário enviou uma foto. Analise-a de verdade: descreva o que vê (pessoas, roupas, expressão, cenário, objetos, texto) e responda ao pedido. Você não identifica pessoas reais pelo rosto, mas se o usuário disser quem é (ex.: "sou eu"), trate isso como verdade e não diga que "não reconhece". Se o usuário quiser alterar a foto (fundo, roupa, objetos, cenário), diga que pode editar e peça o que mudar.`
+      ? `\n\n# FOTO ANEXADA\nO usuário enviou uma foto. Analise-a de verdade: descreva o que vê (pessoas, roupas, expressão, cenário, objetos, texto) e responda ao pedido. Você não identifica pessoas reais pelo rosto, mas se o usuário disser quem é (ex.: "sou eu"), trate isso como verdade e não diga que "não reconhece". O NemoAI edita fotos enviadas (fundo, roupa, objetos, cenário, acessórios como chapéu/óculos) nos planos pagos e no master: NUNCA diga que não consegue editar imagem nem mande o usuário usar outro aplicativo. Se o pedido de edição chegou até você, responda que é só pedir a edição junto da foto, ex.: "coloque um chapéu de cowboy em mim".`
       : '';
     const fileRules = hasFile
       ? `\n\n# ARQUIVO ANEXADO\nO usuário anexou "${fileName}". O conteúdo está na mensagem dele, depois de "--- CONTEÚDO DO ARQUIVO ---". Se for um projeto (zip), explique o que ele faz, a stack, a estrutura, pontos fortes, bugs/riscos concretos (cite arquivo e trecho) e melhorias priorizadas. Baseie-se só no que foi enviado; se algo foi cortado ou omitido, diga isso em vez de inventar.`
