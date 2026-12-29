@@ -23,14 +23,15 @@ export const PLANS: Record<PlanId, PlanConfig> = {
     price: 0,
     priceLabel: 'R$ 0,00',
     description: 'Para testar o NemoAI no dia a dia.',
-    imagesPerDay: 0,
+    imagesPerDay: 3,
     videosPerDay: 0,
-    dailyImages: 0,
+    dailyImages: 3,
     dailyVideos: 0,
     features: [
       'Chat ilimitado com modelos rápidos',
       'Voz (áudio) e busca ao vivo',
       'Análise de texto, código e arquivos',
+      '3 imagens grátis por dia (qualidade padrão)',
     ],
   },
   plus: {

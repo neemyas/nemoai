@@ -1561,6 +1561,7 @@ ${live.text}
               reply,
               topicTitle: buildTopicTitle(plan.correctedSubject, reply),
               imageUrl: realImageUrl,
+              imageKind: 'free',
               downloadUrl: realImageUrl,
               usedSearch: live.usedSearch,
               sources: live.sources,
@@ -1585,6 +1586,45 @@ ${live.text}
           quotaExhausted: true,
           conversationId: currentConvId,
         });
+      }
+
+      // Plano grátis: imagem gerada sem custo via Pollinations (serviço
+      // gratuito, 768px, 1 imagem a cada ~45s por rede). Edição de foto
+      // enviada e conteúdo adulto continuam só nos planos pagos.
+      if (quota.planId === 'free') {
+        if (parsedImage || nsfwNeeded) {
+          return NextResponse.json({
+            reply:
+              'No plano grátis eu gero imagens novas (3 por dia), mas editar foto enviada é recurso dos planos pagos. Descreva a imagem que você quer que eu crio agora.',
+            requiresUpgrade: true,
+            conversationId: currentConvId,
+          });
+        }
+        const plan = await classifyImageRequest(cleanNoTag, textModel);
+        const seed = Math.floor(Math.random() * 1_000_000);
+        const freeImageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+          plan.englishPrompt
+        )}?width=768&height=768&seed=${seed}&safe=true`;
+        const reply =
+          'Pronto! Aqui está sua imagem gratuita. Ela pode levar alguns segundos para carregar.';
+        const res = NextResponse.json({
+          reply,
+          topicTitle: buildTopicTitle(cleanNoTag, reply),
+          imageUrl: freeImageUrl,
+          imageKind: 'free',
+          downloadUrl: freeImageUrl,
+          conversationId: currentConvId,
+          modelUsed: 'pollinations-free',
+        });
+        if (!isUnlimitedUser(userEmail)) {
+          writeCookieQuota(
+            res,
+            quota.today,
+            quota.nextImagesToday,
+            quota.nextVideosToday
+          );
+        }
+        return res;
       }
 
       let promptEn = cleanNoTag;

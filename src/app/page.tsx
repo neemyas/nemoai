@@ -1136,6 +1136,52 @@ function FormattedAssistantText({ text }: { text: string }) {
   );
 }
 
+function FreeGeneratedImage({ src, alt }: { src: string; alt: string }) {
+  const [currentSrc, setCurrentSrc] = useState(src);
+  const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  if (failed) {
+    return (
+      <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-3 text-xs text-amber-200 space-y-2">
+        <p>
+          O serviço gratuito de imagens está no limite agora (1 imagem a cada
+          ~45 segundos por rede). Espere um pouquinho e toque em tentar de
+          novo.
+        </p>
+        <button
+          type="button"
+          className="rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 font-medium text-zinc-100"
+          onClick={() => {
+            setFailed(false);
+            setLoaded(false);
+            setCurrentSrc(
+              src.replace(/seed=\d+/, `seed=${Math.floor(Math.random() * 1000000)}`)
+            );
+          }}
+        >
+          Tentar de novo
+        </button>
+      </div>
+    );
+  }
+  return (
+    <span className="block">
+      {!loaded && (
+        <span className="mb-2 block text-xs text-sky-300">
+          Criando sua imagem gratuita...
+        </span>
+      )}
+      <img
+        src={currentSrc}
+        alt={alt}
+        className="max-h-72 w-auto rounded-xl object-contain"
+        onLoad={() => setLoaded(true)}
+        onError={() => setFailed(true)}
+      />
+    </span>
+  );
+}
+
 function JarvisOrb({ label }: { label: string }) {
   return (
     <div
@@ -1248,7 +1294,7 @@ const QUICK_MODES = [
   { id: 'Código', label: 'Código', icon: Terminal, paidOnly: false },
   { id: 'Rotina', label: 'Rotina', icon: Calendar, paidOnly: false },
   { id: 'Estudos', label: 'Estudos', icon: BookOpen, paidOnly: false },
-  { id: 'Imagem', label: 'Imagem', icon: ImagePlus, paidOnly: true },
+  { id: 'Imagem', label: 'Imagem', icon: ImagePlus, paidOnly: false },
   { id: 'Vídeo', label: 'Vídeo', icon: Video, paidOnly: true },
 ];
 
@@ -2850,7 +2896,8 @@ export default function NemoAIPage() {
       }
 
       const isCreatorPhoto = data?.imageKind === 'creator';
-      if (userCanUseMedia || isCreatorPhoto) {
+      const isFreeImage = data?.imageKind === 'free';
+      if (userCanUseMedia || isCreatorPhoto || isFreeImage) {
         generatedImageSrc =
           (typeof data?.imageUrl === 'string' ? data.imageUrl : undefined) ||
           (typeof data?.image === 'string' ? data.image : undefined) ||
@@ -2932,7 +2979,7 @@ export default function NemoAIPage() {
         role: 'assistant',
         content: replyText,
         imageSrc: generatedImageSrc,
-        imageKind: isCreatorPhoto ? 'creator' : undefined,
+        imageKind: isCreatorPhoto ? 'creator' : isFreeImage ? 'free' : undefined,
         downloadUrl: generatedDownloadUrl,
         fileUrl: generatedFileUrl,
         fileName: generatedFileName,
@@ -3778,7 +3825,9 @@ export default function NemoAIPage() {
                   ? extractMarkdownImage(msg.content)
                   : { cleanText: msg.content, imageUrl: undefined };
               const resolvedImage =
-                canUsePaidMedia || msg.imageKind === 'creator'
+                canUsePaidMedia ||
+                msg.imageKind === 'creator' ||
+                msg.imageKind === 'free'
                   ? msg.imageSrc ||
                     (msg.role === 'assistant' ? parsed.imageUrl : undefined)
                   : msg.role === 'user'
@@ -3789,7 +3838,7 @@ export default function NemoAIPage() {
               const isGeneratedAssistantImage =
                 msg.role === 'assistant' &&
                 Boolean(resolvedImage) &&
-                canUsePaidMedia;
+                (canUsePaidMedia || msg.imageKind === 'free');
               const imgAlt = msg.attachmentName || 'Imagem gerada pelo NemoAI';
               const imgDownloadHref = resolvedImage
                 ? buildDownloadHref(resolvedImage, msg.downloadUrl)
@@ -3835,11 +3884,18 @@ export default function NemoAIPage() {
                           className="block text-left cursor-zoom-in focus:outline-none"
                           title="Clique para ampliar a imagem"
                         >
-                          <img
-                            src={resolvedImage}
-                            alt={imgAlt}
-                            className="max-h-72 w-auto rounded-xl object-contain"
-                          />
+                          {msg.imageKind === 'free' ? (
+                            <FreeGeneratedImage
+                              src={resolvedImage}
+                              alt={imgAlt}
+                            />
+                          ) : (
+                            <img
+                              src={resolvedImage}
+                              alt={imgAlt}
+                              className="max-h-72 w-auto rounded-xl object-contain"
+                            />
+                          )}
                         </button>
                         {isGeneratedAssistantImage && imgDownloadHref && (
                           <a
