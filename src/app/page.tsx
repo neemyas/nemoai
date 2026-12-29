@@ -39,6 +39,7 @@ import {
   VolumeX,
   Radio,
   AlignLeft,
+  Newspaper,
 } from 'lucide-react';
 import { PLANS, PlanId } from '@/lib/plans';
 
@@ -55,6 +56,7 @@ type Message = {
   role: 'user' | 'assistant';
   content: string;
   imageSrc?: string;
+  imageKind?: string;
   downloadUrl?: string;
   fileUrl?: string;
   fileName?: string;
@@ -187,7 +189,7 @@ function AppLogoIcon({
 
   return (
     <img
-      src="/logo.png"
+      src="/logo.svg"
       alt="Logo NemoAI"
       width={size}
       height={size}
@@ -1242,6 +1244,7 @@ const MODELS = [
 ];
 
 const QUICK_MODES = [
+  { id: 'Notícias', label: 'Notícias', icon: Newspaper, paidOnly: false },
   { id: 'Código', label: 'Código', icon: Terminal, paidOnly: false },
   { id: 'Rotina', label: 'Rotina', icon: Calendar, paidOnly: false },
   { id: 'Estudos', label: 'Estudos', icon: BookOpen, paidOnly: false },
@@ -2846,7 +2849,8 @@ export default function NemoAIPage() {
         }, 700);
       }
 
-      if (userCanUseMedia) {
+      const isCreatorPhoto = data?.imageKind === 'creator';
+      if (userCanUseMedia || isCreatorPhoto) {
         generatedImageSrc =
           (typeof data?.imageUrl === 'string' ? data.imageUrl : undefined) ||
           (typeof data?.image === 'string' ? data.image : undefined) ||
@@ -2928,6 +2932,7 @@ export default function NemoAIPage() {
         role: 'assistant',
         content: replyText,
         imageSrc: generatedImageSrc,
+        imageKind: isCreatorPhoto ? 'creator' : undefined,
         downloadUrl: generatedDownloadUrl,
         fileUrl: generatedFileUrl,
         fileName: generatedFileName,
@@ -3773,7 +3778,7 @@ export default function NemoAIPage() {
                   ? extractMarkdownImage(msg.content)
                   : { cleanText: msg.content, imageUrl: undefined };
               const resolvedImage =
-                canUsePaidMedia
+                canUsePaidMedia || msg.imageKind === 'creator'
                   ? msg.imageSrc ||
                     (msg.role === 'assistant' ? parsed.imageUrl : undefined)
                   : msg.role === 'user'
@@ -4102,6 +4107,8 @@ export default function NemoAIPage() {
                       ? 'Descreva a imagem ou edição desejada...'
                       : mode === 'Vídeo'
                         ? 'Descreva o vídeo que deseja gerar...'
+                        : mode === 'Notícias'
+                          ? 'Pergunte as notícias de agora, ex.: principais manchetes do Brasil...'
                         : 'Escreve, anexa uma foto ou grave um áudio...'
               }
               className="flex-1 min-w-0 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-emerald-400"
