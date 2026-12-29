@@ -54,13 +54,17 @@ export async function POST(req: NextRequest) {
       }
     );
     if (!resp.ok || !resp.body) {
-      console.error(
-        '[tts]',
-        resp.status,
-        (await resp.text().catch(() => '')).slice(0, 300)
-      );
+      const raw = (await resp.text().catch(() => '')).slice(0, 500);
+      console.error('[tts]', resp.status, raw.slice(0, 300));
+      let detail = '';
+      try {
+        const parsed = JSON.parse(raw);
+        detail = String(
+          parsed?.detail?.message || parsed?.detail || parsed?.message || ''
+        ).slice(0, 200);
+      } catch {}
       return NextResponse.json(
-        { error: `ElevenLabs HTTP ${resp.status}` },
+        { error: `ElevenLabs HTTP ${resp.status}`, detail },
         { status: 502 }
       );
     }

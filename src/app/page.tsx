@@ -1237,6 +1237,8 @@ export default function NemoAIPage() {
   const [currentPlan, setCurrentPlan] = useState<PlanId>('free');
   const [plansModalOpen, setPlansModalOpen] = useState(false);
   const [quotaNotice, setQuotaNotice] = useState('');
+  const [voiceNotice, setVoiceNotice] = useState('');
+  const [jarvisVoice, setJarvisVoice] = useState(true);
   const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [checkoutError, setCheckoutError] = useState('');
   const [pixData, setPixData] = useState<{
@@ -1572,6 +1574,12 @@ export default function NemoAIPage() {
 
       speakingRef.current = true;
       setSpeakingIndex(msgIndex);
+      setVoiceNotice('');
+
+      if (!jarvisVoice) {
+        speakWithBrowserFallback(cleaned, msgIndex);
+        return;
+      }
 
       try {
         const sbAuth = getSupabaseBrowserClient();
@@ -1634,12 +1642,27 @@ export default function NemoAIPage() {
               return;
             }
           }
+        } else {
+          const errData = await res.json().catch(() => ({}));
+          const detail =
+            typeof errData?.detail === 'string' ? errData.detail : '';
+          setVoiceNotice(
+            res.status === 401
+              ? 'Voz Jarvis: entre com sua conta Google no NemoAI para usar a voz nova. Por enquanto, usei a voz do navegador.'
+              : res.status === 503
+                ? 'Voz Jarvis: a chave ELEVENLABS_API_KEY não foi encontrada no servidor. Por enquanto, usei a voz do navegador.'
+                : `Voz Jarvis falhou (erro ${res.status}${detail ? `: ${detail}` : ''}). Usei a voz do navegador desta vez.`
+          );
         }
-      } catch {}
+      } catch {
+        setVoiceNotice(
+          'Voz Jarvis: não consegui falar com o servidor de voz. Usei a voz do navegador desta vez.'
+        );
+      }
 
       speakWithBrowserFallback(cleaned, msgIndex);
     },
-    [stopContinuousRecognition, stopSpeech, speakWithBrowserFallback]
+    [stopContinuousRecognition, stopSpeech, speakWithBrowserFallback, jarvisVoice]
   );
 
   function handleToggleResponseLength() {
@@ -3628,6 +3651,25 @@ export default function NemoAIPage() {
 
             <button
               type="button"
+              onClick={() => setJarvisVoice((v) => !v)}
+              title={
+                jarvisVoice
+                  ? 'Voz Jarvis ATIVA (clique para usar a voz do navegador)'
+                  : 'Ativar a voz Jarvis'
+              }
+              aria-label="Alternar voz Jarvis"
+              className={`flex items-center gap-1 rounded-full px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium border transition shrink-0 ${
+                jarvisVoice
+                  ? 'bg-sky-500/15 border-sky-500/50 text-sky-300'
+                  : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <Volume2 className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+              <span>Jarvis {jarvisVoice ? 'ON' : 'OFF'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleToggleContinuousVoice}
               title={
                 continuousVoice
@@ -3868,7 +3910,7 @@ export default function NemoAIPage() {
                           ) : (
                             <>
                               <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
-                              <span>Ouvir resposta</span>
+                              <span>{jarvisVoice ? 'Ouvir voz Jarvis' : 'Ouvir resposta'}</span>
                             </>
                           )}
                         </button>
@@ -3911,6 +3953,22 @@ export default function NemoAIPage() {
             <div ref={messagesEndRef} />
           </div>
         </main>
+
+        {voiceNotice && (
+          <div className="shrink-0 bg-zinc-950 px-3 sm:px-4 pt-2">
+            <div className="max-w-3xl mx-auto flex items-start justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs sm:text-sm text-amber-200">
+              <span>{voiceNotice}</span>
+              <button
+                type="button"
+                onClick={() => setVoiceNotice('')}
+                aria-label="Fechar aviso da voz"
+                className="shrink-0 text-amber-300 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="shrink-0 border-t border-zinc-800 bg-zinc-950 px-3 sm:px-4 py-2.5 space-y-2">
           {attachedFile && (
