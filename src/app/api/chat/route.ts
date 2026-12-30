@@ -1141,7 +1141,7 @@ async function generateFalVideo(
       }
     );
     const sub = await subResp.json();
-    if (!subResp.ok) return { error: sub?.message || 'Erro fal.ai.' };
+    if (!subResp.ok) return { error: sub?.message || sub?.detail || `Erro fal.ai (${subResp.status}).` };
     if (sub?.video?.url) return { url: sub.video.url };
     const started = Date.now();
     while (Date.now() - started < 48_000 && sub?.status_url) {
@@ -1160,6 +1160,47 @@ async function generateFalVideo(
     return { error: 'Vídeo demorou demais no fal.ai.' };
   } catch (err: unknown) {
     return { error: err instanceof Error ? err.message : 'Erro fal.ai.' };
+  }
+}
+
+async function generateNovAiVideo(
+  prompt: string
+): Promise<{ url?: string; error?: string }> {
+  const key = process.env.NOVAI_API_KEY?.trim();
+  if (!key) return { error: 'NOVAI_API_KEY não configurada.' };
+  const headers = {
+    Authorization: `Bearer ${key}`,
+    'Content-Type': 'application/json',
+  };
+  try {
+    const subResp = await fetch('https://aiapi-pro.com/v1/video/generations', {
+      method: 'POST',
+      headers,
+      signal: AbortSignal.timeout(20_000),
+      body: JSON.stringify({ model: 'cogvideox-flash', prompt }),
+    });
+    const sub = await subResp.json().catch(() => ({}));
+    if (!subResp.ok || !sub?.id) {
+      return {
+        error:
+          sub?.error?.message || sub?.message || `Erro NovAI (${subResp.status}).`,
+      };
+    }
+    const started = Date.now();
+    while (Date.now() - started < 55_000) {
+      await new Promise((r) => setTimeout(r, 4000));
+      const st = await fetch(
+        `https://aiapi-pro.com/v1/video/generations/${sub.id}?model=cogvideox-flash`,
+        { headers, signal: AbortSignal.timeout(15_000) }
+      ).then((r) => r.json().catch(() => ({})));
+      if (st?.status === 'succeeded' && st?.content?.video_url) {
+        return { url: st.content.video_url };
+      }
+      if (st?.status === 'failed') return { error: 'Falha no vídeo gratuito.' };
+    }
+    return { error: 'Vídeo gratuito demorou demais, tente de novo.' };
+  } catch (err: unknown) {
+    return { error: err instanceof Error ? err.message : 'Erro NovAI.' };
   }
 }
 
@@ -1514,7 +1555,8 @@ ${live.text}
           conversationId: currentConvId,
         });
       }
-      const fal = await generateFalVideo(cleanNoTag);
+      const novai = await generateNovAiVideo(cleanNoTag);
+      const fal = novai.url ? novai : await generateFalVideo(cleanNoTag);
       if (fal.url) {
         const videoUrl = `${req.nextUrl.origin}/api/video?url=${encodeURIComponent(
           fal.url
@@ -1524,7 +1566,7 @@ ${live.text}
           videoUrl,
           videoDownloadUrl: `${videoUrl}&dl=1`,
           conversationId: currentConvId,
-          modelUsed: 'fal-ai-video',
+          modelUsed: novai.url ? 'cogvideox-flash-free' : 'fal-ai-video',
         });
         if (!isUnlimitedUser(userEmail)) {
           writeCookieQuota(
@@ -1537,7 +1579,7 @@ ${live.text}
         return res;
       }
       return NextResponse.json({
-        reply: `Não consegui gerar o vídeo: ${fal.error}`,
+        reply: `Não consegui gerar o vídeo. Gratuito: ${novai.error} Reserva paga: ${fal.error}`,
         conversationId: currentConvId,
       });
     }
