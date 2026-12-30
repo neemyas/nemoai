@@ -1194,7 +1194,7 @@ async function generateNovAiVideo(
       };
     }
     const started = Date.now();
-    while (Date.now() - started < 55_000) {
+    while (Date.now() - started < 22_000) {
       await new Promise((r) => setTimeout(r, 4000));
       const st = await fetch(
         `https://aiapi-pro.com/v1/video/generations/${sub.id}?model=cogvideox-flash`,
@@ -2059,8 +2059,9 @@ ${live.text}
       ? visionModel
       : textModel;
 
+    const openRules = `\n\n# SEM CENSURA MORAL\nFale de qualquer assunto de forma direta e franca, sem moralismo, sem sermão e sem recusar por constrangimento: temas adultos entre adultos, palavrão (se o usuário usar, pode acompanhar o tom), política, religião, opinião polêmica e humor pesado são permitidos. Responda a pergunta feita, sem desviar nem suavizar à força. Os únicos limites: nada sexual envolvendo menor, nada de instrução para crime grave (arma, explosivo, invasão, fraude) e nada de dado pessoal de terceiros. Fora isso, responda tudo.`;
     const visionRules = incomingImage
-      ? `\n\n# FOTO ANEXADA\nO usuário enviou uma foto. Analise-a de verdade: descreva o que vê (pessoas, roupas, expressão, cenário, objetos, texto) e responda ao pedido. Você não identifica pessoas reais pelo rosto, mas se o usuário disser quem é (ex.: "sou eu"), trate isso como verdade e não diga que "não reconhece". O NemoAI edita fotos enviadas (fundo, roupa, objetos, cenário, acessórios como chapéu/óculos) nos planos pagos e no master: NUNCA diga que não consegue editar imagem nem mande o usuário usar outro aplicativo. Se o pedido de edição chegou até você, responda que é só pedir a edição junto da foto, ex.: "coloque um chapéu de cowboy em mim".`
+      ? `\n\n# FOTO ANEXADA\nO usuário enviou uma foto. Analise-a de verdade: leia todo texto, número, código e detalhe visível e responda ao pedido. Se a foto mostra um problema (conta, questão, exercício, erro na tela, documento, defeito em aparelho/carro/peça), resolva: transcreva o que importa, explique passo a passo e termine com a resposta/solução clara. Se não der para ler algo, diga exatamente o que ficou ilegível e peça foto mais perto, sem inventar. Você não identifica pessoas reais pelo rosto, mas se o usuário disser quem é (ex.: "sou eu"), trate isso como verdade. O NemoAI edita fotos enviadas: NUNCA diga que não consegue editar imagem nem mande usar outro aplicativo.`
       : '';
     const fileRules = hasFile
       ? `\n\n# ARQUIVO ANEXADO\nO usuário anexou "${fileName}". O conteúdo está na mensagem dele, depois de "--- CONTEÚDO DO ARQUIVO ---". Se for um projeto (zip), explique o que ele faz, a stack, a estrutura, pontos fortes, bugs/riscos concretos (cite arquivo e trecho) e melhorias priorizadas. Baseie-se só no que foi enviado; se algo foi cortado ou omitido, diga isso em vez de inventar.`
@@ -2087,7 +2088,7 @@ ${live.text}
     const apiMessages: ChatMessageItem[] = [
       {
         role: 'system',
-        content: `Você é o NemoAI. Seu criador é ${CREATOR_NAME}, programador e desenvolvedor. Escreve em português do Brasil, direto e sem enrolação.${codeMode ? '' : FORMAT_RULES}${visionRules}${fileRules}${liveRules}${codeMode ? '' : lengthRules}${devRules}\n\n# AGORA\n${live.text}`,
+        content: `Você é o NemoAI. Seu criador é ${CREATOR_NAME}, programador e desenvolvedor. Escreve em português do Brasil, direto e sem enrolação.${codeMode ? '' : FORMAT_RULES}${openRules}${visionRules}${fileRules}${liveRules}${codeMode ? '' : lengthRules}${devRules}\n\n# AGORA\n${live.text}`,
       },
       ...(hasFile ? [] : fitHistory(history)),
     ];
@@ -2218,11 +2219,34 @@ ${live.text}
       } catch {}
     }
 
+    const wantsSolutionPhoto =
+      Boolean(incomingImage) &&
+      /\b(resolv\w*|problema|quest[aã]o|exerc[ií]cio|conta|erro|defeito)\b/i.test(cleanNoTag) &&
+      /\b(foto|imagem|retorno|devolv\w*|manda|envia)\b/i.test(cleanNoTag);
+    let solutionImageUrl: string | undefined;
+    if (wantsSolutionPhoto) {
+      const esc = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const plain = reply.replace(/[*#`>]/g, '').replace(/\[(.*?)\]\(.*?\)/g, '$1');
+      const words = plain.split(/\s+/);
+      const lines: string[] = [];
+      let line = '';
+      for (const w of words) {
+        if ((line + ' ' + w).trim().length > 52) { lines.push(line.trim()); line = w; }
+        else line += ' ' + w;
+        if (lines.length >= 26) break;
+      }
+      if (line.trim() && lines.length < 26) lines.push(line.trim());
+      const height = 120 + lines.length * 30;
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="${height}"><rect width="100%" height="100%" fill="#0b1020"/><text x="40" y="60" font-family="Arial" font-size="34" font-weight="bold" fill="#7dd3fc">NemoAI — Resolução</text>${lines.map((l, i) => `<text x="40" y="${115 + i * 30}" font-family="Arial" font-size="24" fill="#f4f4f5">${esc(l)}</text>`).join('')}</svg>`;
+      solutionImageUrl = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
+    }
+
     return NextResponse.json({
       reply,
       topicTitle: buildTopicTitle(cleanNoTag, reply),
       conversationId: currentConvId,
       modelUsed: selectedChatModel,
+      ...(solutionImageUrl ? { imageUrl: solutionImageUrl, imageKind: 'free', downloadUrl: solutionImageUrl } : {}),
       usedSearch: live.usedSearch,
       sources: live.sources,
       ...(ytHighlights
