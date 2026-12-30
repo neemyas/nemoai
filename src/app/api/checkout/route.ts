@@ -10,6 +10,14 @@ const supabase = createClient(
 );
 
 export async function POST(req: NextRequest) {
+  // Compra dentro do aplicativo Android não é permitida nesta etapa
+  // (exigiria Play Billing). O site continua vendendo normalmente.
+  if (req.headers.get('x-nemoai-app') === '1') {
+    return NextResponse.json(
+      { error: 'A compra de planos não está disponível nesta versão do aplicativo.' },
+      { status: 403 }
+    );
+  }
   try {
     const { userId, email, planId, method = 'pix' } = await req.json();
     const mpToken = process.env.MERCADOPAGO_ACCESS_TOKEN?.trim();

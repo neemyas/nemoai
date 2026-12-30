@@ -43,6 +43,7 @@ import {
   Flame,
 } from 'lucide-react';
 import { PLANS, PlanId } from '@/lib/plans';
+import { detectAppMode, APP_MODE_HEADER } from '@/lib/app-mode';
 
 type UserAccount = {
   id: string;
@@ -1766,6 +1767,15 @@ export default function NemoAIPage() {
     }
   });
   const [adultConfirmOpen, setAdultConfirmOpen] = useState(false);
+  // Modo aplicativo (Play Store/PWA): sem +18 e sem compra dentro do app.
+  const [isAppMode, setIsAppMode] = useState(false);
+  useEffect(() => {
+    if (detectAppMode()) {
+      setIsAppMode(true);
+      setAdultConfirmOpen(false);
+      setMode((m) => (m === '+18' ? 'Padrão' : m));
+    }
+  }, []);
   const [pendingImageSend, setPendingImageSend] = useState<{
     combinedMessage: string;
     displayContent: string;
@@ -2628,7 +2638,7 @@ export default function NemoAIPage() {
     planId: PlanId,
     method: 'pix' | 'card' = 'pix'
   ) {
-    if (!currentUser || planId === 'free' || isMaster) return;
+    if (isAppMode || !currentUser || planId === 'free' || isMaster) return;
     setCheckoutError('');
     setCheckoutLoading(true);
     setPixData(null);
@@ -3317,6 +3327,7 @@ export default function NemoAIPage() {
           ...(accessToken
             ? { Authorization: `Bearer ${accessToken}` }
             : {}),
+          ...(isAppMode ? { [APP_MODE_HEADER]: '1' } : {}),
         },
         body: JSON.stringify({
           message: `${stylePrefix}${promptText}`,
@@ -3334,9 +3345,11 @@ export default function NemoAIPage() {
             ? 'Vídeo'
             : options?.wantsImageGen
               ? 'Imagem'
-              : mode,
+              : isAppMode && mode === '+18'
+                ? 'Padrão'
+                : mode,
           generateImage: Boolean(options?.wantsImageGen && userCanUseMedia),
-          adultConfirmed,
+          adultConfirmed: isAppMode ? false : adultConfirmed,
           imageEngine: options?.imageEngine,
           imageDataUrl: options?.imageSrc,
           memoryEnabled: memoryActive,
@@ -3920,7 +3933,7 @@ export default function NemoAIPage() {
         </div>
       )}
 
-      {adultConfirmOpen && (
+      {adultConfirmOpen && !isAppMode && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3">
           <div className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900 p-5 space-y-4">
             <h2 className="text-base font-semibold text-white">
@@ -3983,6 +3996,13 @@ export default function NemoAIPage() {
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {isAppMode && (
+              <div className="rounded-xl border border-sky-500/40 bg-sky-500/10 px-4 py-3 text-xs sm:text-sm text-sky-200">
+                Nesta versão do aplicativo, a compra de planos não está
+                disponível. Seu plano atual continua valendo normalmente.
+              </div>
+            )}
 
             {quotaNotice && (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs sm:text-sm text-amber-200">
@@ -4075,7 +4095,7 @@ export default function NemoAIPage() {
                           </div>
                           <p className="text-xs text-zinc-400">{p.description}</p>
                           <ul className="space-y-1.5 pt-2">
-                            {p.features.map((feat, fIdx) => (
+                            {p.features.filter((feat) => !isAppMode || !feat.includes('+18')).map((feat, fIdx) => (
                               <li
                                 key={fIdx}
                                 className="flex items-start gap-1.5 text-xs text-zinc-200"
@@ -4094,6 +4114,14 @@ export default function NemoAIPage() {
                             className="w-full rounded-lg py-2 text-xs font-semibold bg-zinc-800 text-zinc-400 cursor-default"
                           >
                             Plano atual
+                          </button>
+                        ) : isAppMode ? (
+                          <button
+                            type="button"
+                            disabled
+                            className="w-full rounded-lg py-2 text-xs font-semibold bg-zinc-900 text-zinc-500 cursor-default"
+                          >
+                            Indisponível no aplicativo
                           </button>
                         ) : pid === 'free' ? (
                           <button
@@ -4188,9 +4216,11 @@ export default function NemoAIPage() {
             >
               <Crown className="w-4 h-4 text-amber-400" />
               <span>
-                {currentPlan === 'free'
-                  ? 'Fazer upgrade (Planos)'
-                  : `Plano ${PLANS[currentPlan].name}`}
+                {isAppMode
+                  ? `Plano ${PLANS[currentPlan].name}`
+                  : currentPlan === 'free'
+                    ? 'Fazer upgrade (Planos)'
+                    : `Plano ${PLANS[currentPlan].name}`}
               </span>
             </button>
           )}
@@ -4703,7 +4733,7 @@ export default function NemoAIPage() {
           )}
 
           <div className="max-w-3xl mx-auto flex items-center gap-2 overflow-x-auto pb-0.5">
-            {QUICK_MODES.map((item) => {
+            {QUICK_MODES.filter((item) => !isAppMode || item.id !== '+18').map((item) => {
               const Icon = item.icon;
               const active = mode === item.id;
               const locked = item.paidOnly && !canUsePaidMedia;

@@ -1,0 +1,47 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Assinatura de produção: lida de variáveis de ambiente (secrets do GitHub).
+// A chave NUNCA fica no repositório. Sem as variáveis, o build de teste
+// (debug) funciona e o AAB de produção simplesmente não é gerado.
+def keystorePath = System.getenv('NEMOAI_KEYSTORE_PATH')
+def keyPassword = System.getenv('NEMOAI_KEY_PASSWORD')
+def keyAlias = System.getenv('NEMOAI_KEY_ALIAS') ?: 'nemoai'
+
+android {
+    namespace 'com.nemoai.app'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.nemoai.app'
+        minSdk 26
+        targetSdk 36
+        versionCode (System.getenv('NEMOAI_VERSION_CODE') ?: '1').toInteger()
+        versionName System.getenv('NEMOAI_VERSION_NAME') ?: '1.0'
+    }
+
+    signingConfigs {
+        if (keystorePath) {
+            release {
+                storeFile file(keystorePath)
+                storePassword keyPassword
+                keyAlias keyAlias
+                keyPassword keyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (keystorePath) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
+
+dependencies {
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.6.2'
+}

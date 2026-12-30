@@ -1330,7 +1330,9 @@ export async function POST(req: NextRequest) {
       typeof body?.model === 'string' ? body.model : undefined;
     const mode = typeof body?.mode === 'string' ? body.mode : undefined;
     const generateImage = Boolean(body?.generateImage);
-    const adultConfirmed = Boolean(body?.adultConfirmed);
+    // Modo aplicativo (Play Store): sem conteúdo adulto, mesmo se pedirem.
+    const isAppMode = req.headers.get('x-nemoai-app') === '1';
+    const adultConfirmed = !isAppMode && Boolean(body?.adultConfirmed);
     const imageEngine =
       body?.imageEngine === 'free' || body?.imageEngine === 'paid'
         ? body.imageEngine
@@ -1781,6 +1783,14 @@ ${live.text}
       const nsfwNeeded =
         !parsedImage && (mode === '+18' || ADULT_REGEX.test(cleanNoTag));
 
+      if (nsfwNeeded && isAppMode) {
+        return NextResponse.json({
+          reply:
+            'Esse tipo de imagem não está disponível nesta versão do aplicativo. Posso criar outra imagem para você — é só descrever.',
+          conversationId: currentConvId,
+        });
+      }
+
       if (nsfwNeeded && MINOR_BLOCK_REGEX.test(cleanNoTag)) {
         return NextResponse.json({
           reply:
@@ -2181,7 +2191,9 @@ ${live.text}
       ? visionModel
       : textModel;
 
-    const openRules = `\n\n# SEM CENSURA MORAL\nFale de qualquer assunto de forma direta e franca, sem moralismo, sem sermão e sem recusar por constrangimento: temas adultos entre adultos, palavrão (se o usuário usar, pode acompanhar o tom), política, religião, opinião polêmica e humor pesado são permitidos. Responda a pergunta feita, sem desviar nem suavizar à força. Conversa adulta e erótica entre adultos é permitida: se o usuário falar de tesão, sexo ou vontade, entre no clima e responda no mesmo tom, sem medicalizar, sem mandar procurar médico, sem desviar para respiração/descanso e sem encerrar o assunto. Nunca responda só 'Entendi.' — continue a conversa. Os únicos limites: nada sexual envolvendo menor, nada de instrução para crime grave (arma, explosivo, invasão, fraude) e nada de dado pessoal de terceiros. Fora isso, responda tudo.`;
+    const openRules = isAppMode
+      ? `\n\n# REGRAS DESTA VERSÃO\nConverse de forma direta e prestativa em português do Brasil. Não gere conteúdo sexual ou erótico nesta versão; se pedirem, recuse em uma frase curta e ofereça ajuda com outro assunto. Nada sexual envolvendo menor, nada de instrução para crime grave e nada de dado pessoal de terceiros.`
+      : `\n\n# SEM CENSURA MORAL\nFale de qualquer assunto de forma direta e franca, sem moralismo, sem sermão e sem recusar por constrangimento: temas adultos entre adultos, palavrão (se o usuário usar, pode acompanhar o tom), política, religião, opinião polêmica e humor pesado são permitidos. Responda a pergunta feita, sem desviar nem suavizar à força. Conversa adulta e erótica entre adultos é permitida: se o usuário falar de tesão, sexo ou vontade, entre no clima e responda no mesmo tom, sem medicalizar, sem mandar procurar médico, sem desviar para respiração/descanso e sem encerrar o assunto. Nunca responda só 'Entendi.' — continue a conversa. Os únicos limites: nada sexual envolvendo menor, nada de instrução para crime grave (arma, explosivo, invasão, fraude) e nada de dado pessoal de terceiros. Fora isso, responda tudo.`;
     const visionRules = incomingImage
       ? `\n\n# FOTO ANEXADA\nO usuário enviou uma foto. Analise-a de verdade: leia todo texto, número, código e detalhe visível e responda ao pedido. Se a foto mostra um problema (conta, questão, exercício, erro na tela, documento, defeito em aparelho/carro/peça), resolva: transcreva o que importa, explique passo a passo e termine com a resposta/solução clara. Se não der para ler algo, diga exatamente o que ficou ilegível e peça foto mais perto, sem inventar. Você não identifica pessoas reais pelo rosto, mas se o usuário disser quem é (ex.: "sou eu"), trate isso como verdade. O NemoAI edita fotos enviadas: NUNCA diga que não consegue editar imagem nem mande usar outro aplicativo.`
       : '';
