@@ -64,6 +64,7 @@ type Message = {
   fileName?: string;
   fileMimeType?: string;
   videoSrc?: string;
+  videoJobId?: string;
   videoDownloadUrl?: string;
   attachmentName?: string;
   youtubeVideoId?: string;
@@ -1313,6 +1314,70 @@ function HordeEditImage({ jobId }: { jobId: string }) {
   );
 }
 
+function FreeVideoJob({ jobId }: { jobId: string }) {
+  const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const res = await fetch(
+          `/api/video-status?id=${encodeURIComponent(jobId)}`
+        );
+        const data = await res.json();
+        if (!alive) return;
+        if (data?.done && data?.videoUrl) {
+          setVideoUrl(data.videoUrl);
+          return;
+        }
+        if (data?.done && data?.failed) {
+          setFailed(true);
+          return;
+        }
+      } catch {}
+      if (alive) timer = setTimeout(poll, 8000);
+    };
+    poll();
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [jobId]);
+  if (videoUrl) {
+    return (
+      <div className="space-y-2">
+        <video
+          src={videoUrl}
+          controls
+          playsInline
+          className="max-h-80 w-auto rounded-xl"
+        />
+        <a
+          href={videoUrl}
+          download="nemoai-video.mp4"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-100 transition"
+        >
+          <Download className="w-3.5 h-3.5" />
+          <span>Baixar vídeo</span>
+        </a>
+      </div>
+    );
+  }
+  if (failed) {
+    return (
+      <p className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-3 text-xs text-amber-200">
+        O vídeo gratuito falhou. Peça de novo.
+      </p>
+    );
+  }
+  return (
+    <p className="rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-3 text-xs text-sky-200">
+      Gerando seu vídeo gratuito... ele aparece aqui sozinho.
+    </p>
+  );
+}
+
 function JarvisOrb({ label }: { label: string }) {
   return (
     <div
@@ -1733,6 +1798,49 @@ export default function NemoAIPage() {
   useEffect(() => {
     startContinuousRef.current = startContinuousRecognition;
   }, [startContinuousRecognition]);
+
+  // Conversa contínua: enquanto ele lê a resposta, fica ouvindo só o
+  // comando de parar. Ao ouvir, cala a leitura e volta a escutar.
+  useEffect(() => {
+    if (!continuousVoice || speakingIndex === null) return;
+    const RecognitionCtor = getSpeechRecognitionConstructor();
+    if (!RecognitionCtor) return;
+    const rec = new RecognitionCtor();
+    rec.lang = 'pt-BR';
+    rec.continuous = true;
+    rec.interimResults = true;
+    let stopped = false;
+    rec.onresult = (ev: SpeechRecognitionEventLike) => {
+      let heard = '';
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        heard += `${ev.results[i]?.[0]?.transcript || ''} `;
+      }
+      if (
+        !stopped &&
+        /\b(parar|para|chega|sil[eê]ncio|quieto|cala a boca)\b/i.test(heard)
+      ) {
+        stopped = true;
+        stopSpeech();
+        try {
+          rec.abort();
+        } catch {}
+        restartTimerRef.current = setTimeout(() => {
+          startContinuousRef.current?.();
+        }, 500);
+      }
+    };
+    rec.onerror = () => {};
+    rec.onend = () => {};
+    try {
+      rec.start();
+    } catch {}
+    return () => {
+      try {
+        rec.onresult = null;
+        rec.abort();
+      } catch {}
+    };
+  }, [continuousVoice, speakingIndex, stopSpeech]);
 
   const speakWithBrowserFallback = useCallback(
     (cleaned: string, msgIndex: number | null) => {
@@ -3147,6 +3255,8 @@ export default function NemoAIPage() {
         fileName: generatedFileName,
         fileMimeType: generatedFileMimeType,
         videoSrc: generatedVideoSrc,
+        videoJobId:
+          typeof data?.videoJobId === 'string' ? data.videoJobId : undefined,
         videoDownloadUrl: generatedVideoDownloadUrl,
         youtubeVideoId: ytVideoId,
         youtubeUrl: ytUrl,
@@ -4199,7 +4309,11 @@ export default function NemoAIPage() {
                       </div>
                     )}
 
-                    {msg.videoSrc && canUsePaidMedia && (
+                    {msg.videoJobId && !msg.videoSrc && (
+                      <FreeVideoJob jobId={msg.videoJobId} />
+                    )}
+
+                    {msg.videoSrc && (
                       <div className="space-y-2">
                         <video
                           src={msg.videoSrc}

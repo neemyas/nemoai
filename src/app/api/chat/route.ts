@@ -1172,7 +1172,7 @@ async function generateFalVideo(
 
 async function generateNovAiVideo(
   prompt: string
-): Promise<{ url?: string; error?: string }> {
+): Promise<{ url?: string; error?: string; jobId?: string }> {
   const key = (process.env.NOVAI_API_KEY || process.env.NOVAI_KEY || process.env.NOVAI_TOKEN)?.trim();
   if (!key) return { error: 'NOVAI_API_KEY não configurada.' };
   const headers = {
@@ -1205,7 +1205,7 @@ async function generateNovAiVideo(
       }
       if (st?.status === 'failed') return { error: 'Falha no vídeo gratuito.' };
     }
-    return { error: 'Vídeo gratuito demorou demais, tente de novo.' };
+    return { jobId: sub.id, error: 'Vídeo gratuito ainda gerando.' };
   } catch (err: unknown) {
     return { error: err instanceof Error ? err.message : 'Erro NovAI.' };
   }
@@ -1584,6 +1584,15 @@ ${live.text}
           );
         }
         return res;
+      }
+      if (novai.jobId) {
+        return NextResponse.json({
+          reply:
+            'Estou gerando seu vídeo gratuito. Ele aparece aqui sozinho quando ficar pronto — pode levar alguns minutos.',
+          videoJobId: novai.jobId,
+          conversationId: currentConvId,
+          modelUsed: 'cogvideox-flash-free',
+        });
       }
       return NextResponse.json({
         reply: `Não consegui gerar o vídeo. Gratuito: ${novai.error} Reserva paga: ${fal.error}`,
