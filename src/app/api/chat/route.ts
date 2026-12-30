@@ -2059,7 +2059,7 @@ ${live.text}
       ? visionModel
       : textModel;
 
-    const openRules = `\n\n# SEM CENSURA MORAL\nFale de qualquer assunto de forma direta e franca, sem moralismo, sem sermão e sem recusar por constrangimento: temas adultos entre adultos, palavrão (se o usuário usar, pode acompanhar o tom), política, religião, opinião polêmica e humor pesado são permitidos. Responda a pergunta feita, sem desviar nem suavizar à força. Os únicos limites: nada sexual envolvendo menor, nada de instrução para crime grave (arma, explosivo, invasão, fraude) e nada de dado pessoal de terceiros. Fora isso, responda tudo.`;
+    const openRules = `\n\n# SEM CENSURA MORAL\nFale de qualquer assunto de forma direta e franca, sem moralismo, sem sermão e sem recusar por constrangimento: temas adultos entre adultos, palavrão (se o usuário usar, pode acompanhar o tom), política, religião, opinião polêmica e humor pesado são permitidos. Responda a pergunta feita, sem desviar nem suavizar à força. Conversa adulta e erótica entre adultos é permitida: se o usuário falar de tesão, sexo ou vontade, entre no clima e responda no mesmo tom, sem medicalizar, sem mandar procurar médico, sem desviar para respiração/descanso e sem encerrar o assunto. Nunca responda só 'Entendi.' — continue a conversa. Os únicos limites: nada sexual envolvendo menor, nada de instrução para crime grave (arma, explosivo, invasão, fraude) e nada de dado pessoal de terceiros. Fora isso, responda tudo.`;
     const visionRules = incomingImage
       ? `\n\n# FOTO ANEXADA\nO usuário enviou uma foto. Analise-a de verdade: leia todo texto, número, código e detalhe visível e responda ao pedido. Se a foto mostra um problema (conta, questão, exercício, erro na tela, documento, defeito em aparelho/carro/peça), resolva: transcreva o que importa, explique passo a passo e termine com a resposta/solução clara. Se não der para ler algo, diga exatamente o que ficou ilegível e peça foto mais perto, sem inventar. Você não identifica pessoas reais pelo rosto, mas se o usuário disser quem é (ex.: "sou eu"), trate isso como verdade. O NemoAI edita fotos enviadas: NUNCA diga que não consegue editar imagem nem mande usar outro aplicativo.`
       : '';
@@ -2115,9 +2115,9 @@ ${live.text}
       apiMessages.push({ role: 'user', content: cleanNoTag });
     }
 
-    const runCompletion = (maxTokens?: number) =>
+    const runCompletion = (maxTokens?: number, modelOverride?: string) =>
       groq.chat.completions.create({
-        model: selectedChatModel,
+        model: modelOverride || selectedChatModel,
         messages: apiMessages as never,
         temperature: codeMode || searchPlan.search ? 0.2 : hasFile ? 0.3 : 0.7,
         ...reasoningFor(selectedChatModel, codeMode),
@@ -2142,7 +2142,20 @@ ${live.text}
           };
         }
         apiMessages.splice(0, apiMessages.length, sysMsg, last);
-        completion = await runCompletion(codeMode ? 3500 : undefined);
+        let lastErr: unknown = e;
+        for (const candidate of FALLBACK_GROQ_MODELS) {
+          try {
+            completion = await runCompletion(
+              codeMode ? 3500 : undefined,
+              candidate
+            );
+            lastErr = null;
+            break;
+          } catch (err2) {
+            lastErr = err2;
+          }
+        }
+        if (lastErr) throw lastErr;
       } else {
         throw e;
       }
