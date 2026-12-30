@@ -6,7 +6,11 @@ const BOT_SUPABASE_URL =
   process.env.NEMOBOT_SUPABASE_URL || 'https://elkpsjbrbucaohbmbfup.supabase.co';
 const BOT_SUPABASE_KEY =
   process.env.NEMOBOT_SUPABASE_KEY || 'sb_publishable_eInUja01GkSC9UBjOoNEvQ_A8jEhlaT';
-const MODEL = process.env.NEMOBOT_AI_MODEL || 'openai/gpt-oss-120b';
+// Modelo desligado na env antiga nunca é usado (Llama 3.x/4 foram desligados em 2026).
+const ENV_MODEL = process.env.NEMOBOT_AI_MODEL || '';
+const MODEL = /llama-3\.|llama-4|scout|maverick|qwen3\.6|muse-spark/i.test(ENV_MODEL)
+  ? 'openai/gpt-oss-120b'
+  : ENV_MODEL || 'openai/gpt-oss-120b';
 const LIMITS = { free: 30, premium: 500 }; // respostas de IA por dia
 
 export const maxDuration = 30;

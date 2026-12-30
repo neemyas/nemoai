@@ -1523,10 +1523,11 @@ type AttachedFile = {
   rawFile?: File;
 };
 
+// Só modelos vivos na Groq (Llama 3.3 foi desligado p/ contas gratuitas em 2026).
 const MODELS = [
   { id: 'qwen/qwen3.8-27b', label: 'qwen/qwen3.8-27b (Padrão)' },
-  { id: 'llama-3.3-70b-versatile', label: 'llama-3.3-70b-versatile (Forte)' },
   { id: 'openai/gpt-oss-120b', label: 'gpt-oss-120b (Raciocínio)' },
+  { id: 'openai/gpt-oss-20b', label: 'gpt-oss-20b (Mais rápido)' },
 ];
 
 const QUICK_MODES = [
