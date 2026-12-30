@@ -1142,27 +1142,75 @@ function FreeGeneratedImage({ src, alt }: { src: string; alt: string }) {
   const [currentSrc, setCurrentSrc] = useState(src);
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [hordeJobId, setHordeJobId] = useState<string | null>(null);
+  const [hordeError, setHordeError] = useState(false);
+  const isPollinations = src.includes('image.pollinations.ai');
+  const promptFromUrl = (() => {
+    try {
+      const match = src.match(/\/prompt\/([^?]+)/);
+      return match ? decodeURIComponent(match[1]) : '';
+    } catch {
+      return '';
+    }
+  })();
+  const startHorde = async () => {
+    setHordeError(false);
+    try {
+      const res = await fetch('/api/free-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: promptFromUrl,
+          nsfw: src.includes('safe=false'),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data?.jobId) {
+        setHordeJobId(data.jobId);
+      } else {
+        setHordeError(true);
+      }
+    } catch {
+      setHordeError(true);
+    }
+  };
+  if (hordeJobId) {
+    return <HordeEditImage jobId={hordeJobId} />;
+  }
   if (failed) {
     return (
       <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-3 text-xs text-amber-200 space-y-2">
         <p>
-          O serviço gratuito de imagens está no limite agora (1 imagem a cada
-          ~45 segundos por rede). Espere um pouquinho e toque em tentar de
-          novo.
+          O Pollinations está no limite agora (1 imagem a cada ~45 segundos
+          por rede). Já posso gerar na outra IA gratuita, o AI Horde:
         </p>
-        <button
-          type="button"
-          className="rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 font-medium text-zinc-100"
-          onClick={() => {
-            setFailed(false);
-            setLoaded(false);
-            setCurrentSrc(
-              src.replace(/seed=\d+/, `seed=${Math.floor(Math.random() * 1000000)}`)
-            );
-          }}
-        >
-          Tentar de novo
-        </button>
+        <div className="flex flex-wrap gap-2">
+          {isPollinations && promptFromUrl && (
+            <button
+              type="button"
+              className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 font-medium text-white"
+              onClick={startHorde}
+            >
+              Gerar no AI Horde (grátis)
+            </button>
+          )}
+          <button
+            type="button"
+            className="rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 font-medium text-zinc-100"
+            onClick={() => {
+              setFailed(false);
+              setLoaded(false);
+              setCurrentSrc(
+                src.replace(/seed=\d+/, `seed=${Math.floor(Math.random() * 1000000)}`)
+              );
+            }}
+          >
+            Tentar Pollinations de novo
+          </button>
+        </div>
+        {hordeError && (
+          <p>O AI Horde também está indisponível agora. Tente em instantes.</p>
+        )}
       </div>
     );
   }
@@ -1180,6 +1228,20 @@ function FreeGeneratedImage({ src, alt }: { src: string; alt: string }) {
         onLoad={() => setLoaded(true)}
         onError={() => setFailed(true)}
       />
+      {loaded && isPollinations && promptFromUrl && (
+        <button
+          type="button"
+          className="mt-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-100"
+          onClick={startHorde}
+        >
+          Gerar outra versão na IA gratuita 2 (AI Horde)
+        </button>
+      )}
+      {hordeError && (
+        <span className="mt-1 block text-xs text-amber-300">
+          O AI Horde está indisponível agora.
+        </span>
+      )}
     </span>
   );
 }

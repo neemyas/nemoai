@@ -1765,7 +1765,7 @@ ${live.text}
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
-                apikey: '0000000000',
+                apikey: process.env.AI_HORDE_API_KEY || '0000000000',
                 'Client-Agent': 'NemoAI:1.0:https://nemoai-two.vercel.app',
               },
               signal: AbortSignal.timeout(30_000),

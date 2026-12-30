@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 const HEADERS = {
-  apikey: '0000000000',
+  apikey: process.env.AI_HORDE_API_KEY || '0000000000',
   'Client-Agent': 'NemoAI:1.0:https://nemoai-two.vercel.app',
 };
 
