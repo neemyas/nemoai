@@ -1473,6 +1473,17 @@ export default function NemoAIPage() {
     }
   });
   const [adultConfirmOpen, setAdultConfirmOpen] = useState(false);
+  const [pendingImageSend, setPendingImageSend] = useState<{
+    combinedMessage: string;
+    displayContent: string;
+    options: {
+      imageSrc?: string;
+      attachmentName?: string;
+      filePayload?: AttachedFile | null;
+      wantsImageGen?: boolean;
+      wantsVideoGen?: boolean;
+    };
+  } | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -2810,6 +2821,7 @@ export default function NemoAIPage() {
       filePayload?: AttachedFile | null;
       wantsImageGen?: boolean;
       wantsVideoGen?: boolean;
+      imageEngine?: 'free' | 'paid';
     }
   ) {
     if (!currentUser) return;
@@ -2818,10 +2830,6 @@ export default function NemoAIPage() {
     const userCanUseMedia = hasMediaPrivilege(currentPlan, userIsMaster);
     const effectivePlan: PlanId = userIsMaster ? 'ultra' : currentPlan;
 
-    if (options?.wantsImageGen && !userCanUseMedia) {
-      openPaidFeaturePrompt('imagens');
-      return;
-    }
 
     if (options?.wantsVideoGen && !userCanUseMedia) {
       openPaidFeaturePrompt('vídeos');
@@ -2934,6 +2942,7 @@ export default function NemoAIPage() {
               : mode,
           generateImage: Boolean(options?.wantsImageGen && userCanUseMedia),
           adultConfirmed,
+          imageEngine: options?.imageEngine,
           imageDataUrl: options?.imageSrc,
           memoryEnabled: memoryActive,
           memoryIndefinite: memoryActive,
@@ -3162,11 +3171,6 @@ export default function NemoAIPage() {
         rawText
       );
 
-    if (wantsImageGen && !userCanUseMedia) {
-      openPaidFeaturePrompt('imagens');
-      return;
-    }
-
     if (wantsVideoGen && !userCanUseMedia) {
       openPaidFeaturePrompt('vídeos');
       return;
@@ -3241,13 +3245,29 @@ export default function NemoAIPage() {
         }`
       : rawText;
 
-    await sendPromptDirectly(combinedMessage, displayContent, {
+    const sendOptions = {
       imageSrc: isImageFile ? currentFile?.dataUrl : undefined,
       attachmentName: currentFile?.name,
       filePayload: currentFile,
       wantsImageGen,
       wantsVideoGen,
-    });
+    };
+    const imageIntent =
+      wantsImageGen ||
+      mode === '+18' ||
+      (isImageFile &&
+        /\b(coloca|coloque|tira|remove|adiciona|troca|muda|transforma|edita|fundo|roupa|chap[eé]u|em mim|na foto)\b/i.test(
+          rawText
+        )) ||
+      (/\b(imagem|foto|desenh\w*)\b/i.test(rawText) &&
+        /\b(gera|cria|crie|faz|fa[cç]a|manda|envia|quero|mostra)\b/i.test(
+          rawText
+        ));
+    if (userIsMaster && imageIntent) {
+      setPendingImageSend({ combinedMessage, displayContent, options: sendOptions });
+      return;
+    }
+    await sendPromptDirectly(combinedMessage, displayContent, sendOptions);
   }
 
   if (!authReady) {
@@ -3425,6 +3445,68 @@ export default function NemoAIPage() {
               alt={lightboxImage.alt}
               className="max-h-[80dvh] max-w-full w-auto rounded-xl object-contain shadow-2xl"
             />
+          </div>
+        </div>
+      )}
+
+      {pendingImageSend && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3">
+          <div className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900 p-5 space-y-4">
+            <h2 className="text-base font-semibold text-white">
+              Gerar com qual IA?
+            </h2>
+            <p className="text-sm text-zinc-300">
+              Você está na conta master. Escolha como gerar esta imagem:
+            </p>
+            <div className="space-y-2">
+              <button
+                type="button"
+                className="w-full rounded-xl border border-emerald-500/50 bg-emerald-500/10 hover:bg-emerald-500/20 px-4 py-3 text-left"
+                onClick={() => {
+                  const pending = pendingImageSend;
+                  setPendingImageSend(null);
+                  void sendPromptDirectly(
+                    pending.combinedMessage,
+                    pending.displayContent,
+                    { ...pending.options, imageEngine: 'free' }
+                  );
+                }}
+              >
+                <span className="block text-sm font-semibold text-emerald-300">
+                  IA gratuita — R$ 0
+                </span>
+                <span className="block text-xs text-zinc-400">
+                  Qualidade padrão, pode demorar (fila na edição de foto).
+                </span>
+              </button>
+              <button
+                type="button"
+                className="w-full rounded-xl border border-amber-500/50 bg-amber-500/10 hover:bg-amber-500/20 px-4 py-3 text-left"
+                onClick={() => {
+                  const pending = pendingImageSend;
+                  setPendingImageSend(null);
+                  void sendPromptDirectly(
+                    pending.combinedMessage,
+                    pending.displayContent,
+                    { ...pending.options, imageEngine: 'paid' }
+                  );
+                }}
+              >
+                <span className="block text-sm font-semibold text-amber-300">
+                  IA paga — HD
+                </span>
+                <span className="block text-xs text-zinc-400">
+                  Rápida e em alta qualidade, consome seu saldo OpenAI.
+                </span>
+              </button>
+              <button
+                type="button"
+                className="w-full rounded-lg bg-zinc-800 hover:bg-zinc-700 px-3 py-2 text-sm font-medium text-zinc-100"
+                onClick={() => setPendingImageSend(null)}
+              >
+                Cancelar
+              </button>
+            </div>
           </div>
         </div>
       )}

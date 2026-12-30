@@ -1188,6 +1188,10 @@ export async function POST(req: NextRequest) {
     const mode = typeof body?.mode === 'string' ? body.mode : undefined;
     const generateImage = Boolean(body?.generateImage);
     const adultConfirmed = Boolean(body?.adultConfirmed);
+    const imageEngine =
+      body?.imageEngine === 'free' || body?.imageEngine === 'paid'
+        ? body.imageEngine
+        : undefined;
     const incomingImage: string | null =
       typeof body?.image === 'string'
         ? body.image
@@ -1691,7 +1695,7 @@ ${live.text}
       // Plano grátis: imagem gerada sem custo via Pollinations (serviço
       // gratuito, 768px, 1 imagem a cada ~45s por rede). Edição de foto
       // enviada e conteúdo adulto continuam só nos planos pagos.
-      if (quota.planId === 'free' && parsedImage) {
+      if ((quota.planId === 'free' || imageEngine === 'free') && parsedImage) {
         // Edição gratuita via AI Horde (rede voluntária, fila pode demorar).
         let editPrompt = cleanNoTag;
         try {
@@ -1774,7 +1778,7 @@ ${live.text}
         }
       }
 
-      if (quota.planId === 'free') {
+      if (quota.planId === 'free' || imageEngine === 'free') {
         const plan =
           imagePlan || (await classifyImageRequest(cleanNoTag, textModel));
         const seed = Math.floor(Math.random() * 1_000_000);
