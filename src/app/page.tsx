@@ -2920,9 +2920,19 @@ export default function NemoAIPage() {
       let returnedConvId: string | undefined;
       let returnedTopicTitle: string | undefined;
 
+      const sbAuth = getSupabaseBrowserClient();
+      const { data: sessionData } = sbAuth
+        ? await sbAuth.auth.getSession()
+        : { data: null };
+      const accessToken = sessionData?.session?.access_token;
       const res = await fetch('/api/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(accessToken
+            ? { Authorization: `Bearer ${accessToken}` }
+            : {}),
+        },
         body: JSON.stringify({
           message: `${stylePrefix}${promptText}`,
           responseLength,
