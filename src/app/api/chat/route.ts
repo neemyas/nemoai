@@ -1563,7 +1563,15 @@ ${live.text}
         });
       }
       const novai = await generateNovAiVideo(cleanNoTag);
-      const fal = novai.url ? novai : await generateFalVideo(cleanNoTag);
+      const hasNovAiKey = Boolean(
+        process.env.NOVAI_API_KEY ||
+          process.env.NOVAI_KEY ||
+          process.env.NOVAI_TOKEN
+      );
+      const fal =
+        novai.url || novai.jobId || hasNovAiKey
+          ? novai
+          : await generateFalVideo(cleanNoTag);
       if (fal.url) {
         const videoUrl = `${req.nextUrl.origin}/api/video?url=${encodeURIComponent(
           fal.url
@@ -1595,7 +1603,7 @@ ${live.text}
         });
       }
       return NextResponse.json({
-        reply: `Não consegui gerar o vídeo. Gratuito: ${novai.error} Reserva paga: ${fal.error}`,
+        reply: `Não consegui gerar o vídeo gratuito agora: ${novai.error} Tente de novo em alguns minutos.`,
         conversationId: currentConvId,
       });
     }

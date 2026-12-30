@@ -17,6 +17,44 @@ export async function POST(req: NextRequest) {
   ) {
     return NextResponse.json({ error: 'bloqueado' }, { status: 400 });
   }
+  if (body?.provider === 'cogview') {
+    const key = (
+      process.env.NOVAI_API_KEY ||
+      process.env.NOVAI_KEY ||
+      process.env.NOVAI_TOKEN
+    )?.trim();
+    if (!key) {
+      return NextResponse.json(
+        { error: 'NOVAI_API_KEY não configurada' },
+        { status: 502 }
+      );
+    }
+    try {
+      const res = await fetch('https://aiapi-pro.com/v1/images/generations', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${key}`,
+          'Content-Type': 'application/json',
+        },
+        signal: AbortSignal.timeout(60_000),
+        body: JSON.stringify({ model: 'cogview-3-flash', prompt }),
+      });
+      const data = await res.json().catch(() => ({}));
+      const url = data?.data?.[0]?.url;
+      if (!res.ok || !url) {
+        return NextResponse.json(
+          { error: data?.error?.message || 'CogView indisponível agora' },
+          { status: 502 }
+        );
+      }
+      return NextResponse.json({ imageUrl: url });
+    } catch {
+      return NextResponse.json(
+        { error: 'CogView não respondeu' },
+        { status: 502 }
+      );
+    }
+  }
   try {
     const res = await fetch('https://aihorde.net/api/v2/generate/async', {
       method: 'POST',

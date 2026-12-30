@@ -1145,6 +1145,8 @@ function FreeGeneratedImage({ src, alt }: { src: string; alt: string }) {
   const [loaded, setLoaded] = useState(false);
   const [hordeJobId, setHordeJobId] = useState<string | null>(null);
   const [hordeError, setHordeError] = useState(false);
+  const [cogviewUrl, setCogviewUrl] = useState<string | null>(null);
+  const [cogviewLoading, setCogviewLoading] = useState(false);
   const isPollinations = src.includes('image.pollinations.ai');
   const promptFromUrl = (() => {
     try {
@@ -1175,6 +1177,35 @@ function FreeGeneratedImage({ src, alt }: { src: string; alt: string }) {
       setHordeError(true);
     }
   };
+  const startCogview = async () => {
+    setCogviewLoading(true);
+    setHordeError(false);
+    try {
+      const res = await fetch('/api/free-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: promptFromUrl, provider: 'cogview' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data?.imageUrl) setCogviewUrl(data.imageUrl);
+      else setHordeError(true);
+    } catch {
+      setHordeError(true);
+    } finally {
+      setCogviewLoading(false);
+    }
+  };
+  if (cogviewUrl) {
+    return (
+      <span className="block">
+        <img
+          src={cogviewUrl}
+          alt={alt}
+          className="max-h-72 w-auto rounded-xl object-contain"
+        />
+      </span>
+    );
+  }
   if (hordeJobId) {
     return <HordeEditImage jobId={hordeJobId} />;
   }
@@ -1236,6 +1267,18 @@ function FreeGeneratedImage({ src, alt }: { src: string; alt: string }) {
           onClick={startHorde}
         >
           Gerar outra versão na IA gratuita 2 (AI Horde)
+        </button>
+      )}
+      {loaded && isPollinations && promptFromUrl && (
+        <button
+          type="button"
+          disabled={cogviewLoading}
+          className="mt-2 ml-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-100 disabled:opacity-50"
+          onClick={startCogview}
+        >
+          {cogviewLoading
+            ? 'Gerando na IA gratuita 3...'
+            : 'Gerar outra versão na IA gratuita 3 (CogView)'}
         </button>
       )}
       {hordeError && (
