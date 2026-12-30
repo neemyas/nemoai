@@ -1,0 +1,78 @@
+name: NemoAI Android (APK teste + AAB Play Store)
+
+on:
+  workflow_dispatch:
+    inputs:
+      versionCode:
+        description: "versionCode (número, aumentar a cada envio pra loja)"
+        required: true
+        default: "1"
+      versionName:
+        description: "versionName (ex.: 1.0)"
+        required: true
+        default: "1.0"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Gerar APK de teste (debug, sempre)
+        working-directory: android-app
+        env:
+          NEMOAI_VERSION_CODE: ${{ inputs.versionCode }}
+          NEMOAI_VERSION_NAME: ${{ inputs.versionName }}
+        run: gradle assembleDebug --stacktrace
+
+      - name: Publicar APK de teste
+        uses: actions/upload-artifact@v4
+        with:
+          name: nemoai-apk-teste
+          path: android-app/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Conferir secrets da chave de assinatura
+        id: chave
+        env:
+          KEYSTORE_B64: ${{ secrets.NEMOAI_KEYSTORE_BASE64 }}
+          KEY_PASSWORD: ${{ secrets.NEMOAI_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "tem=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "tem=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Secrets NEMOAI_KEYSTORE_BASE64 / NEMOAI_KEY_PASSWORD ainda não criados. O APK de teste foi gerado, mas o AAB da Play Store precisa da chave de assinatura (ver android-app/README.md)."
+          fi
+
+      - name: Gerar AAB assinado para a Play Store
+        if: steps.chave.outputs.tem == 'true'
+        working-directory: android-app
+        env:
+          KEYSTORE_B64: ${{ secrets.NEMOAI_KEYSTORE_BASE64 }}
+          NEMOAI_KEY_PASSWORD: ${{ secrets.NEMOAI_KEY_PASSWORD }}
+          NEMOAI_KEY_ALIAS: ${{ secrets.NEMOAI_KEY_ALIAS }}
+          NEMOAI_VERSION_CODE: ${{ inputs.versionCode }}
+          NEMOAI_VERSION_NAME: ${{ inputs.versionName }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/nemoai-upload.keystore"
+          export NEMOAI_KEYSTORE_PATH="$RUNNER_TEMP/nemoai-upload.keystore"
+          gradle bundleRelease --stacktrace
+          rm -f "$RUNNER_TEMP/nemoai-upload.keystore"
+
+      - name: Publicar AAB
+        if: steps.chave.outputs.tem == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nemoai-aab-play-store
+          path: android-app/app/build/outputs/bundle/release/app-release.aab
