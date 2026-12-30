@@ -20,10 +20,103 @@ const VOICE_ID = 'nPczCjzI2devNBz1zQrb';
 const VOICE_NAME = 'Brian';
 const MODEL_ID = 'eleven_flash_v2_5';
 
+// Datas e horas viram fala natural: "30/12" -> "30 de dezembro",
+// "09:00" -> "9 horas" (a voz lia "3012" e "zero nove").
+// Só muda o que é FALADO; o texto na tela continua igual.
+const MESES_FALA = [
+  'janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho',
+  'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro',
+];
+
+function horaFalada(h: number, m: number, s: number): string {
+  let base: string;
+  if (h === 0 && m === 0) base = 'meia-noite';
+  else if (h === 12 && m === 0) base = 'meio-dia';
+  else if (m === 0) base = h === 1 ? '1 hora' : `${h} horas`;
+  else if (m === 30 && h === 0) base = 'meia-noite e meia';
+  else if (m === 30 && h === 12) base = 'meio-dia e meia';
+  else if (m === 30) base = `${h} e meia`;
+  else {
+    const horas = h === 1 ? '1 hora' : `${h} horas`;
+    const minutos = m === 1 ? '1 minuto' : `${m} minutos`;
+    base = `${horas} e ${minutos}`;
+  }
+  if (s > 0) base += s === 1 ? ' e 1 segundo' : ` e ${s} segundos`;
+  return base;
+}
+
+function normalizeDatesTimesForSpeech(text: string): string {
+  let out = text;
+  // Seção de fontes e domínios soltos não são falados.
+  out = out.replace(/\bFontes?:\s*(?:[-•*]\s*)?(?:[\w-]+\.)+[a-z]{2,}(?:\/\S*)?\s*$/i, ' ');
+  out = out.replace(/\b(?:www\.)?[\w-]+\.(?:com|com\.br|org|net|io|app|gov\.br|edu\.br)\b(?:\/\S*)?/gi, ' ');
+  // Data completa dd/mm/aaaa sempre é data.
+  out = out.replace(
+    /\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g,
+    (match, d: string, mes: string, ano: string) => {
+      const dia = parseInt(d, 10);
+      const m = parseInt(mes, 10);
+      if (dia < 1 || dia > 31 || m < 1 || m > 12) return match;
+      return `${dia} de ${MESES_FALA[m - 1]} de ${ano}`;
+    }
+  );
+  // Data dd/mm sem ano: só com pista de data por perto, para não
+  // transformar fração ("2/3 da receita") em data.
+  out = out.replace(
+    /\b(\d{1,2})\/(\d{1,2})\b/g,
+    (match, d: string, mes: string, offset: number, whole: string) => {
+      const dia = parseInt(d, 10);
+      const m = parseInt(mes, 10);
+      if (dia < 1 || dia > 31 || m < 1 || m > 12) return match;
+      const antes = whole.slice(Math.max(0, offset - 40), offset);
+      const depois = whole.slice(offset + match.length, offset + match.length + 24);
+      const pistaAntes =
+        /(hoje|amanh[ãa]|ontem|medi[çc][ãa]o|data|dia|vencimento|anivers[áa]rio|\bem|\bno|\bpara|\bat[ée]|\bdesde)\W*$/i.test(
+          antes
+        ) || /\(\s*$/.test(antes);
+      const pistaDepois = /^\W{0,3}(?:[àa]s\b|\d{1,2}:\d{2}\b)/i.test(depois);
+      if (!pistaAntes && !pistaDepois) return match;
+      return `${dia} de ${MESES_FALA[m - 1]}`;
+    }
+  );
+  // Horas hh:mm[:ss]
+  out = out.replace(
+    /\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b/g,
+    (match, h: string, min: string, seg?: string) => {
+      const hh = parseInt(h, 10);
+      const mm = parseInt(min, 10);
+      const ss = seg ? parseInt(seg, 10) : 0;
+      if (hh > 23 || mm > 59 || ss > 59) return match;
+      return horaFalada(hh, mm, ss);
+    }
+  );
+  // Horas no formato 9h / 9h30
+  out = out.replace(/\b(\d{1,2})h(\d{2})?\b/gi, (match, h: string, min?: string) => {
+    const hh = parseInt(h, 10);
+    const mm = min ? parseInt(min, 10) : 0;
+    if (hh > 23 || mm > 59) return match;
+    return horaFalada(hh, mm, 0);
+  });
+  // Ordinais comuns
+  const ordinais: Record<string, [string, string]> = {
+    '1': ['primeiro', 'primeira'], '2': ['segundo', 'segunda'],
+    '3': ['terceiro', 'terceira'], '4': ['quarto', 'quarta'],
+    '5': ['quinto', 'quinta'], '6': ['sexto', 'sexta'],
+    '7': ['sétimo', 'sétima'], '8': ['oitavo', 'oitava'],
+    '9': ['nono', 'nona'], '10': ['décimo', 'décima'],
+  };
+  out = out.replace(/\b(\d{1,2})([ºª])/g, (match, n: string, sufixo: string) => {
+    const par = ordinais[n];
+    if (!par) return `${n}${sufixo === 'ª' ? 'a' : 'o'}`;
+    return sufixo === 'ª' ? par[1] : par[0];
+  });
+  return out;
+}
+
 // Normaliza símbolos que a voz lê de forma estranha (°C, %, R$...).
 // O front já faz isso; repetir no servidor garante todos os caminhos.
 function normalizeForSpeech(text: string): string {
-  return text
+  return normalizeDatesTimesForSpeech(text)
     .replace(/(\d+(?:[.,]\d+)?)\s*[°º]\s*C\b/gi, '$1 graus')
     .replace(/(\d+(?:[.,]\d+)?)\s*[°º]\s*F\b/gi, '$1 graus Fahrenheit')
     .replace(/(\d+(?:[.,]\d+)?)\s*°/g, '$1 graus')
@@ -40,6 +133,10 @@ function normalizeForSpeech(text: string): string {
     .replace(/(\d+(?:[.,]\d+)?)\s*%/g, '$1 por cento')
     .replace(/\bkm\/h\b/gi, 'quilômetros por hora')
     .replace(/\bm\/s\b/gi, 'metros por segundo')
+    // Milhares e decimal DEPOIS do R$/%/°C, para não quebrar
+    // "R$ 1.234,56": 1.000 -> 1000, 28,5 -> "28 vírgula 5".
+    .replace(/\b\d{1,3}(?:\.\d{3})+\b/g, (n: string) => n.replace(/\./g, ''))
+    .replace(/(\d),(\d)/g, '$1 vírgula $2')
     .replace(/\s+/g, ' ')
     .trim();
 }
