@@ -6,8 +6,8 @@ plugins {
 // A chave NUNCA fica no repositório. Sem as variáveis, o build de teste
 // (debug) funciona e o AAB de produção simplesmente não é gerado.
 def keystorePath = System.getenv('NEMOAI_KEYSTORE_PATH')
-def keyPassword = System.getenv('NEMOAI_KEY_PASSWORD')
-def keyAlias = System.getenv('NEMOAI_KEY_ALIAS') ?: 'nemoai'
+def signingKeyPassword = System.getenv('NEMOAI_KEY_PASSWORD')
+def signingKeyAlias = System.getenv('NEMOAI_KEY_ALIAS') ?: 'nemoai'
 
 android {
     namespace 'com.nemoai.app'
@@ -17,17 +17,17 @@ android {
         applicationId 'com.nemoai.app'
         minSdk 26
         targetSdk 36
-        versionCode (System.getenv('NEMOAI_VERSION_CODE') ?: '1').toInteger()
-        versionName System.getenv('NEMOAI_VERSION_NAME') ?: '1.0'
+        versionCode = (System.getenv('NEMOAI_VERSION_CODE') ?: '1').toInteger()
+        versionName = System.getenv('NEMOAI_VERSION_NAME') ?: '1.0'
     }
 
     signingConfigs {
         if (keystorePath) {
             release {
                 storeFile file(keystorePath)
-                storePassword keyPassword
-                keyAlias keyAlias
-                keyPassword keyPassword
+                storePassword signingKeyPassword
+                keyAlias signingKeyAlias
+                keyPassword signingKeyPassword
             }
         }
     }
