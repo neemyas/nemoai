@@ -219,8 +219,15 @@ async function checkAndConsumeQuota(
   const planCfg = PLANS[planId] || PLANS.free;
   const maxImages = planCfg.imagesPerDay;
   const maxVideos = planCfg.videosPerDay;
-  const imagesToday = Math.max(dbImages, cookieUsage.imagesToday);
-  const videosToday = Math.max(dbVideos, cookieUsage.videosToday);
+  // Conta logada: vale o contador do banco, por usuário. O cookie é do
+  // aparelho e vazava a cota de uma conta para outra no mesmo celular.
+  const useDbUsage = Boolean(sb && isUuid(userId) && dbReadOk);
+  const imagesToday = useDbUsage
+    ? dbImages
+    : Math.max(dbImages, cookieUsage.imagesToday);
+  const videosToday = useDbUsage
+    ? dbVideos
+    : Math.max(dbVideos, cookieUsage.videosToday);
 
   if (kind === 'image' && imagesToday >= maxImages) {
     return {
