@@ -5,8 +5,7 @@ export const metadata: Metadata = {
   description: 'Como o NemoAI trata seus dados.',
 };
 
-// Página exigida pela Play Store. Revisar o texto e o e-mail de contato
-// antes de publicar o aplicativo.
+// Página exigida pela Play Store.
 export default function PrivacidadePage() {
   return (
     <main className="mx-auto w-full max-w-3xl px-5 py-10 text-slate-200">
@@ -54,7 +53,11 @@ export default function PrivacidadePage() {
         <div>
           <h2 className="text-base font-semibold text-white">Contato</h2>
           <p className="mt-2">
-            Responsável: Neemias Rocha. E-mail de contato: [COLOCAR E-MAIL DE CONTATO AQUI].
+            Responsável: Neemias Rocha. E-mail de contato:{' '}
+            <a href="mailto:n.s.r775@gmail.com" className="text-sky-300 underline">
+              n.s.r775@gmail.com
+            </a>
+            .
           </p>
         </div>
       </section>
