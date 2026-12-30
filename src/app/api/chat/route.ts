@@ -2165,7 +2165,7 @@ ${live.text}
       t.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
 
     let reply =
-      stripThink(completion.choices[0]?.message?.content || '') ||
+      stripThink(completion!.choices[0]?.message?.content || '') ||
       'Não saiu resposta agora.';
 
     const ytHighlights = await ytPromise;
@@ -2185,7 +2185,7 @@ ${live.text}
     }
 
     if (codeMode) {
-      let finish = completion.choices[0]?.finish_reason;
+      let finish = completion!.choices[0]?.finish_reason;
       let rounds = 0;
       while (finish === 'length' && rounds < 2) {
         rounds++;
