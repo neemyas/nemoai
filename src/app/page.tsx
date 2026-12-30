@@ -58,6 +58,7 @@ type Message = {
   content: string;
   imageSrc?: string;
   imageKind?: string;
+  imageJobId?: string;
   downloadUrl?: string;
   fileUrl?: string;
   fileName?: string;
@@ -1183,6 +1184,73 @@ function FreeGeneratedImage({ src, alt }: { src: string; alt: string }) {
   );
 }
 
+function HordeEditImage({ jobId }: { jobId: string }) {
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [waitMin, setWaitMin] = useState<number | null>(null);
+  useEffect(() => {
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const res = await fetch(`/api/horde-status?id=${jobId}`);
+        const data = await res.json();
+        if (!alive) return;
+        if (data?.done && data?.imageUrl) {
+          setImageUrl(data.imageUrl);
+          return;
+        }
+        if (data?.done && (data?.faulted || !data?.imageUrl)) {
+          setFailed(true);
+          return;
+        }
+        if (typeof data?.waitTime === 'number') {
+          setWaitMin(Math.max(1, Math.round(data.waitTime / 60)));
+        }
+      } catch {}
+      if (alive) timer = setTimeout(poll, 10_000);
+    };
+    poll();
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [jobId]);
+  if (imageUrl) {
+    return (
+      <div className="space-y-2">
+        <img
+          src={imageUrl}
+          alt="Foto editada pelo NemoAI"
+          className="max-h-72 w-auto rounded-xl object-contain"
+        />
+        <a
+          href={imageUrl}
+          download="nemoai-foto-editada.jpg"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-100 transition"
+        >
+          <Download className="w-3.5 h-3.5" />
+          <span>Baixar imagem</span>
+        </a>
+      </div>
+    );
+  }
+  if (failed) {
+    return (
+      <p className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-3 text-xs text-amber-200">
+        A edição gratuita falhou na fila. Envie a foto e o pedido de novo.
+      </p>
+    );
+  }
+  return (
+    <p className="rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-3 text-xs text-sky-200">
+      Editando sua foto na fila gratuita
+      {waitMin ? ` (previsão de ~${waitMin} min)` : ''}... a imagem aparece
+      aqui sozinha.
+    </p>
+  );
+}
+
 function JarvisOrb({ label }: { label: string }) {
   return (
     <div
@@ -1297,7 +1365,7 @@ const QUICK_MODES = [
   { id: 'Estudos', label: 'Estudos', icon: BookOpen, paidOnly: false },
   { id: 'Imagem', label: 'Imagem', icon: ImagePlus, paidOnly: false },
   { id: 'Vídeo', label: 'Vídeo', icon: Video, paidOnly: true },
-  { id: '+18', label: '+18', icon: Flame, paidOnly: true },
+  { id: '+18', label: '+18', icon: Flame, paidOnly: false },
 ];
 
 export default function NemoAIPage() {
@@ -2991,6 +3059,8 @@ export default function NemoAIPage() {
         content: replyText,
         imageSrc: generatedImageSrc,
         imageKind: isCreatorPhoto ? 'creator' : isFreeImage ? 'free' : undefined,
+        imageJobId:
+          typeof data?.imageJobId === 'string' ? data.imageJobId : undefined,
         downloadUrl: generatedDownloadUrl,
         fileUrl: generatedFileUrl,
         fileName: generatedFileName,
@@ -3919,6 +3989,8 @@ export default function NemoAIPage() {
                         : 'bg-zinc-900/95 text-zinc-100 border border-zinc-800/90'
                     }`}
                   >
+                    {msg.imageJobId && <HordeEditImage jobId={msg.imageJobId} />}
+
                     {resolvedImage && (
                       <div className="space-y-2">
                         <button

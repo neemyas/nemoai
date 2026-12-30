@@ -31,7 +31,7 @@ export const PLANS: Record<PlanId, PlanConfig> = {
       'Chat ilimitado com modelos rápidos',
       'Voz (áudio) e busca ao vivo',
       'Análise de texto, código e arquivos',
-      '3 imagens grátis por dia (qualidade padrão)',
+      '3 imagens grátis por dia: criar, editar foto e +18 (qualidade padrão)',
     ],
   },
   plus: {

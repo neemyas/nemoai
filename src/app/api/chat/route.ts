@@ -1650,50 +1650,7 @@ ${live.text}
         });
       }
 
-      // Plano grátis: imagem gerada sem custo via Pollinations (serviço
-      // gratuito, 768px, 1 imagem a cada ~45s por rede). Edição de foto
-      // enviada e conteúdo adulto continuam só nos planos pagos.
-      if (quota.planId === 'free') {
-        if (parsedImage || nsfwNeeded) {
-          return NextResponse.json({
-            reply:
-              nsfwNeeded
-                ? 'Imagens +18 são recurso dos planos pagos (a partir do Plus) e só de personagens fictícios adultos.'
-                : 'Editar a foto que você enviou é recurso dos planos pagos (a partir do Plus) e do master. No grátis eu crio imagens novas a partir da descrição (3 por dia).',
-            requiresUpgrade: true,
-            conversationId: currentConvId,
-          });
-        }
-        const plan =
-          imagePlan || (await classifyImageRequest(cleanNoTag, textModel));
-        const seed = Math.floor(Math.random() * 1_000_000);
-        const freeImageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
-          plan.englishPrompt
-        )}?width=768&height=768&seed=${seed}&safe=true`;
-        const reply = realPhotoMissedSubject
-          ? `Não encontrei uma foto real de ${realPhotoMissedSubject} na internet, então criei uma imagem ilustrativa genérica da cena — não são as pessoas de verdade, porque a IA gratuita não reproduz rostos reais. Ela pode levar alguns segundos para carregar.`
-          : 'Pronto! Aqui está sua imagem gratuita. Ela pode levar alguns segundos para carregar.';
-        const res = NextResponse.json({
-          reply,
-          topicTitle: buildTopicTitle(cleanNoTag, reply),
-          imageUrl: freeImageUrl,
-          imageKind: 'free',
-          downloadUrl: freeImageUrl,
-          conversationId: currentConvId,
-          modelUsed: 'pollinations-free',
-        });
-        if (!isUnlimitedUser(userEmail)) {
-          writeCookieQuota(
-            res,
-            quota.today,
-            quota.nextImagesToday,
-            quota.nextVideosToday
-          );
-        }
-        return res;
-      }
-
-      // +18 (pago/master): personagem fictício adulto via Pollinations,
+      // +18 (todos os planos, dentro da cota): personagem fictício adulto via Pollinations,
       // pois a OpenAI bloqueia conteúdo explícito.
       if (nsfwNeeded) {
         const plan = await classifyImageRequest(cleanNoTag, textModel);
@@ -1719,6 +1676,122 @@ ${live.text}
           downloadUrl: adultImageUrl,
           conversationId: currentConvId,
           modelUsed: 'pollinations-adult',
+        });
+        if (!isUnlimitedUser(userEmail)) {
+          writeCookieQuota(
+            res,
+            quota.today,
+            quota.nextImagesToday,
+            quota.nextVideosToday
+          );
+        }
+        return res;
+      }
+
+      // Plano grátis: imagem gerada sem custo via Pollinations (serviço
+      // gratuito, 768px, 1 imagem a cada ~45s por rede). Edição de foto
+      // enviada e conteúdo adulto continuam só nos planos pagos.
+      if (quota.planId === 'free' && parsedImage) {
+        // Edição gratuita via AI Horde (rede voluntária, fila pode demorar).
+        let editPrompt = cleanNoTag;
+        try {
+          const tr = await groq.chat.completions.create({
+            model: textModel,
+            messages: [
+              {
+                role: 'system',
+                content:
+                  'Translate the user photo edit request into a short English image prompt describing the final edited photo, keeping the same person, face and scene, changing only what was asked. Return ONLY the prompt.',
+              },
+              { role: 'user', content: cleanNoTag },
+            ],
+            temperature: 0.2,
+            max_tokens: 300,
+            ...reasoningFor(textModel),
+          });
+          const translated = tr.choices[0]?.message?.content?.trim();
+          if (translated) editPrompt = translated;
+        } catch {}
+        try {
+          const horde = await fetch(
+            'https://aihorde.net/api/v2/generate/async',
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                apikey: '0000000000',
+                'Client-Agent': 'NemoAI:1.0:https://nemoai-two.vercel.app',
+              },
+              signal: AbortSignal.timeout(30_000),
+              body: JSON.stringify({
+                prompt: editPrompt,
+                params: {
+                  width: 512,
+                  height: 512,
+                  steps: 20,
+                  cfg_scale: 7,
+                  denoising_strength: 0.5,
+                  sampler_name: 'k_euler',
+                },
+                nsfw: false,
+                censor_nsfw: true,
+                models: ['stable_diffusion'],
+                source_image: parsedImage.buf.toString('base64'),
+                source_processing: 'img2img',
+                r2: true,
+              }),
+            }
+          );
+          const hordeData = await horde.json().catch(() => ({}));
+          if (horde.ok && hordeData?.id) {
+            const res = NextResponse.json({
+              reply:
+                'Estou editando sua foto no serviço gratuito. A fila pode levar alguns minutos — a imagem aparece aqui sozinha quando ficar pronta, não precisa sair da conversa.',
+              topicTitle: 'Edição de foto',
+              imageJobId: hordeData.id,
+              conversationId: currentConvId,
+              modelUsed: 'ai-horde-free-edit',
+            });
+            writeCookieQuota(
+              res,
+              quota.today,
+              quota.nextImagesToday,
+              quota.nextVideosToday
+            );
+            return res;
+          }
+          return NextResponse.json({
+            reply:
+              'O serviço gratuito de edição está indisponível agora. Tente de novo em alguns minutos.',
+            conversationId: currentConvId,
+          });
+        } catch {
+          return NextResponse.json({
+            reply:
+              'O serviço gratuito de edição não respondeu agora. Tente de novo em alguns minutos.',
+            conversationId: currentConvId,
+          });
+        }
+      }
+
+      if (quota.planId === 'free') {
+        const plan =
+          imagePlan || (await classifyImageRequest(cleanNoTag, textModel));
+        const seed = Math.floor(Math.random() * 1_000_000);
+        const freeImageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+          plan.englishPrompt
+        )}?width=768&height=768&seed=${seed}&safe=true`;
+        const reply = realPhotoMissedSubject
+          ? `Não encontrei uma foto real de ${realPhotoMissedSubject} na internet, então criei uma imagem ilustrativa genérica da cena — não são as pessoas de verdade, porque a IA gratuita não reproduz rostos reais. Ela pode levar alguns segundos para carregar.`
+          : 'Pronto! Aqui está sua imagem gratuita. Ela pode levar alguns segundos para carregar.';
+        const res = NextResponse.json({
+          reply,
+          topicTitle: buildTopicTitle(cleanNoTag, reply),
+          imageUrl: freeImageUrl,
+          imageKind: 'free',
+          downloadUrl: freeImageUrl,
+          conversationId: currentConvId,
+          modelUsed: 'pollinations-free',
         });
         if (!isUnlimitedUser(userEmail)) {
           writeCookieQuota(
