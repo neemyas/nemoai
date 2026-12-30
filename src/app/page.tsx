@@ -1769,12 +1769,26 @@ export default function NemoAIPage() {
   const [adultConfirmOpen, setAdultConfirmOpen] = useState(false);
   // Modo aplicativo (Play Store/PWA): sem +18 e sem compra dentro do app.
   const [isAppMode, setIsAppMode] = useState(false);
+  // Atalho "Falar com o Jarvis" (?voz=1): abre já na conversa por voz.
+  const [pendingVoiceStart, setPendingVoiceStart] = useState(false);
   useEffect(() => {
     if (detectAppMode()) {
       setIsAppMode(true);
       setAdultConfirmOpen(false);
       setMode((m) => (m === '+18' ? 'Padrão' : m));
     }
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('voz') === '1') {
+        window.sessionStorage.setItem('nemoai_voz_pendente', '1');
+        setPendingVoiceStart(true);
+      } else if (
+        window.sessionStorage.getItem('nemoai_voz_pendente') === '1'
+      ) {
+        // Voltou do login (ex.: Google) sem o parâmetro: continua p/ voz.
+        setPendingVoiceStart(true);
+      }
+    } catch {}
   }, []);
   const [pendingImageSend, setPendingImageSend] = useState<{
     combinedMessage: string;
@@ -1918,8 +1932,16 @@ export default function NemoAIPage() {
       }
     };
 
-    rec.onerror = () => {
+    rec.onerror = (event?: unknown) => {
       setListeningContinuous(false);
+      const code = (event as { error?: string } | undefined)?.error;
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        continuousVoiceRef.current = false;
+        setContinuousVoice(false);
+        setVoiceNotice(
+          'Preciso da permissão do microfone para conversar por voz. Toque no botão de conversa por voz e permita o microfone quando o aparelho perguntar.'
+        );
+      }
     };
 
     rec.onend = () => {
@@ -2273,6 +2295,36 @@ export default function NemoAIPage() {
       stopSpeech();
     }
   }
+
+  // Atalho "Falar com o Jarvis": assim que houver sessão, liga a voz
+  // Jarvis e a conversa contínua e já começa a escutar, sem toque extra.
+  useEffect(() => {
+    if (!pendingVoiceStart || !authReady || !currentUser) return;
+    setPendingVoiceStart(false);
+    try {
+      window.sessionStorage.removeItem('nemoai_voz_pendente');
+    } catch {}
+    if (!getSpeechRecognitionConstructor()) {
+      setVoiceNotice(
+        'Este aparelho não suporta conversa por voz aqui. Abra pelo aplicativo NemoAI ou pelo Chrome para falar com o Jarvis.'
+      );
+      return;
+    }
+    setJarvisVoice(true);
+    setAutoVoice(true);
+    try {
+      window.localStorage.setItem(STORAGE_AUTO_VOICE_KEY, '1');
+    } catch {}
+    unlockSpeechSynthesis();
+    if (!continuousVoiceRef.current) {
+      setContinuousVoice(true);
+      continuousVoiceRef.current = true;
+      // Pequena espera para a tela montar antes de pedir o microfone.
+      restartTimerRef.current = setTimeout(() => {
+        startContinuousRef.current?.();
+      }, 600);
+    }
+  }, [pendingVoiceStart, authReady, currentUser]);
 
   function openPaidFeaturePrompt(featureLabel: string) {
     if (isMaster) return;

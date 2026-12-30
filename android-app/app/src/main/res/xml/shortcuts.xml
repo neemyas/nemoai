@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="falar_jarvis"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_jarvis"
+        android:shortcutShortLabel="@string/shortcut_jarvis_short"
+        android:shortcutLongLabel="@string/shortcut_jarvis_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="https://nemoai-two.vercel.app/?app=1&amp;voz=1"
+            android:targetPackage="com.nemoai.app"
+            android:targetClass="com.google.androidbrowserhelper.trusted.LauncherActivity" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+</shortcuts>

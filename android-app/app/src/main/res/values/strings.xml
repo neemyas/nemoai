@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">NemoAI</string>
+    <string name="shortcut_jarvis_short">Falar com o Jarvis</string>
+    <string name="shortcut_jarvis_long">Falar com o Jarvis por voz</string>
 </resources>
