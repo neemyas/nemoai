@@ -1173,7 +1173,7 @@ async function generateFalVideo(
 async function generateNovAiVideo(
   prompt: string
 ): Promise<{ url?: string; error?: string }> {
-  const key = process.env.NOVAI_API_KEY?.trim();
+  const key = (process.env.NOVAI_API_KEY || process.env.NOVAI_KEY || process.env.NOVAI_TOKEN)?.trim();
   if (!key) return { error: 'NOVAI_API_KEY não configurada.' };
   const headers = {
     Authorization: `Bearer ${key}`,
