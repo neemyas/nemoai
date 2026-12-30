@@ -361,8 +361,9 @@ function pickMalePortugueseVoice(
     .map((v) => {
       const hay = `${v.name} ${v.voiceURI}`.toLowerCase();
       let score = 0;
-      if (v.lang.toLowerCase() === 'pt-br') score += 5;
-      else if (v.lang.toLowerCase().startsWith('pt')) score += 3;
+      // PT-BR manda: voz de Portugal só entra se não houver brasileira.
+      if (v.lang.toLowerCase() === 'pt-br') score += 50;
+      else if (v.lang.toLowerCase().startsWith('pt')) score -= 50;
 
       if (maleKeywords.some((k) => hay.includes(k))) score += 20;
       if (femaleKeywords.some((k) => hay.includes(k))) score -= 20;

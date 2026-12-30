@@ -1,5 +1,5 @@
 // src/app/api/tts/route.ts
-// Voz estilo Jarvis (barítono britânico calmo) via ElevenLabs.
+// Voz estilo Jarvis (masculina grave, português do Brasil) via ElevenLabs.
 // A chave fica só no servidor (variável ELEVENLABS_API_KEY na Vercel),
 // nunca no navegador. Sem a chave, responde 503 e o app usa a voz
 // do navegador como reserva.
@@ -8,10 +8,16 @@ import { getVerifiedUser } from '@/lib/auth-server';
 
 export const maxDuration = 30;
 
-// George: voz padrão (premade) masculina britânica, liberada no plano
-// gratuito da ElevenLabs via API. Vozes da biblioteca (ex.: Eldrin)
-// exigem plano pago e retornam erro em conta gratuita.
-const DEFAULT_VOICE_ID = 'JBFqnCBsd6RMkjVDRZzb';
+// Brian: voz padrão (premade/default) masculina grave americana,
+// liberada no plano gratuito da ElevenLabs via API. Na ElevenLabs o
+// sotaque vem da voz (language_code só aceita 'pt', sem separar Brasil
+// de Portugal): a voz britânica anterior (George) puxava o português
+// para PT-PT; o Brian, de vogais mais abertas, soa brasileiro.
+// Vozes da biblioteca (ex.: Eldrin) exigem plano pago no gratuito.
+const DEFAULT_VOICE_ID = 'nPczCjzI2devNBz1zQrb';
+// George (antiga padrão): se a env ainda apontar para ela, ignora e usa
+// a nova padrão PT-BR — zero passo manual na Vercel.
+const OLD_BRITISH_VOICE_ID = 'JBFqnCBsd6RMkjVDRZzb';
 
 export async function POST(req: NextRequest) {
   const apiKey = process.env.ELEVENLABS_API_KEY?.trim();
@@ -35,7 +41,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Texto vazio.' }, { status: 400 });
   }
 
-  const voiceId = process.env.ELEVENLABS_VOICE_ID?.trim() || DEFAULT_VOICE_ID;
+  const envVoiceId = process.env.ELEVENLABS_VOICE_ID?.trim();
+  const voiceId =
+    envVoiceId && envVoiceId !== OLD_BRITISH_VOICE_ID
+      ? envVoiceId
+      : DEFAULT_VOICE_ID;
   const synthesize = (id: string) =>
     fetch(
       `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(id)}/stream?output_format=mp3_44100_128`,
@@ -47,10 +57,14 @@ export async function POST(req: NextRequest) {
           text,
           model_id: 'eleven_flash_v2_5',
           language_code: 'pt',
+          // similarity_boost mais baixo deixa o modelo adaptar a
+          // pronúncia ao português brasileiro em vez de forçar o
+          // sotaque original da voz.
           voice_settings: {
-            stability: 0.65,
-            similarity_boost: 0.8,
-            style: 0.1,
+            stability: 0.55,
+            similarity_boost: 0.6,
+            style: 0,
+            use_speaker_boost: true,
           },
         }),
       }
@@ -59,7 +73,7 @@ export async function POST(req: NextRequest) {
     let resp = await synthesize(voiceId);
     if (!resp.ok && voiceId !== DEFAULT_VOICE_ID) {
       const firstRaw = (await resp.clone().text().catch(() => '')).slice(0, 500);
-      if (/library voices|paid_plan_required|upgrade your subscription/i.test(firstRaw)) {
+      if (/library voices|paid_plan_required|upgrade your subscription|voice_not_found|voice not found/i.test(firstRaw)) {
         console.warn('[tts] voz configurada exige plano pago; usando voz padrão gratuita');
         resp = await synthesize(DEFAULT_VOICE_ID);
       }
