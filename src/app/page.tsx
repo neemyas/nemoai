@@ -333,52 +333,75 @@ function cleanTextForSpeech(raw: string): string {
     .replace(/`([^`]+)`/g, '$1')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1')
     .replace(/https?:\/\/\S+/gi, ' ')
-    .replace(/[*_~#>]+/g, ' ')
+    // Símbolos que a voz lê de forma estranha viram palavra falada.
+    // (Só muda o que é FALADO; o texto na tela continua igual.)
+    .replace(/(\d+(?:[.,]\d+)?)\s*[°º]\s*C\b/gi, '$1 graus')
+    .replace(/(\d+(?:[.,]\d+)?)\s*[°º]\s*F\b/gi, '$1 graus Fahrenheit')
+    .replace(/(\d+(?:[.,]\d+)?)\s*°/g, '$1 graus')
+    .replace(/R\$\s*(\d{1,3}(?:\.\d{3})*|\d+)(?:,(\d{2}))?/g, (_m, reais, centavos) => {
+      const r = String(reais).replace(/\./g, '');
+      const parteReais = r === '1' ? '1 real' : `${r} reais`;
+      if (!centavos || centavos === '00') return parteReais;
+      const c = String(parseInt(centavos, 10));
+      return `${parteReais} e ${c} ${c === '1' ? 'centavo' : 'centavos'}`;
+    })
+    .replace(/(\d+(?:[.,]\d+)?)\s*%/g, '$1 por cento')
+    .replace(/\bkm\/h\b/gi, 'quilômetros por hora')
+    .replace(/\bm\/s\b/gi, 'metros por segundo')
+    .replace(/\s&\s/g, ' e ')
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, ' ')
+    .replace(/[*_~#>|]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
+function normalizeVoiceLang(lang: string): string {
+  return (lang || '').toLowerCase().replace(/_/g, '-');
+}
+
+// Só voz brasileira de verdade. Voz de Portugal (pt-PT) nunca é
+// escolhida: se o aparelho não tiver pt-BR, devolve null e quem
+// chamou avisa na tela em vez de falar com sotaque de Portugal.
 function pickMalePortugueseVoice(
   voices: SpeechSynthesisVoice[]
-): { voice: SpeechSynthesisVoice | null; pitch: number } {
+): { voice: SpeechSynthesisVoice | null; pitch: number; hasPortuguese: boolean } {
   const ptVoices = voices.filter((v) =>
-    v.lang.toLowerCase().startsWith('pt')
+    normalizeVoiceLang(v.lang).startsWith('pt')
   );
-  const pool = ptVoices.length > 0 ? ptVoices : voices;
+  const brVoices = ptVoices.filter(
+    (v) => normalizeVoiceLang(v.lang) === 'pt-br'
+  );
+  if (brVoices.length === 0) {
+    return { voice: null, pitch: 0.96, hasPortuguese: ptVoices.length > 0 };
+  }
 
   const maleKeywords = [
     'antonio', 'antônio', 'daniel', 'felipe', 'ricardo', 'mateus',
     'lucas', 'bruno', 'pedro', 'rafael', 'joao', 'joão', 'male',
     'masculino', 'homem', 'man',
   ];
-
   const femaleKeywords = [
     'francisca', 'maria', 'luciana', 'camila', 'vitoria', 'vitória',
     'helena', 'fernanda', 'female', 'feminino', 'mulher', 'woman',
   ];
 
-  const scored = pool
+  const scored = brVoices
     .map((v) => {
       const hay = `${v.name} ${v.voiceURI}`.toLowerCase();
       let score = 0;
-      // PT-BR manda: voz de Portugal só entra se não houver brasileira.
-      if (v.lang.toLowerCase() === 'pt-br') score += 50;
-      else if (v.lang.toLowerCase().startsWith('pt')) score -= 50;
-
       if (maleKeywords.some((k) => hay.includes(k))) score += 20;
       if (femaleKeywords.some((k) => hay.includes(k))) score -= 20;
       if (v.localService) score += 2;
-
       return { voice: v, score };
     })
     .sort((a, b) => b.score - a.score);
 
   const best = scored[0]?.voice || null;
   const bestScore = scored[0]?.score ?? 0;
-
   return {
     voice: best,
     pitch: bestScore >= 15 ? 0.96 : 0.86,
+    hasPortuguese: true,
   };
 }
 
@@ -1556,6 +1579,7 @@ export default function NemoAIPage() {
   const [plansModalOpen, setPlansModalOpen] = useState(false);
   const [quotaNotice, setQuotaNotice] = useState('');
   const [voiceNotice, setVoiceNotice] = useState('');
+  const [voiceDiag, setVoiceDiag] = useState('');
   const [jarvisVoice, setJarvisVoice] = useState(true);
   const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [checkoutError, setCheckoutError] = useState('');
@@ -1888,8 +1912,8 @@ export default function NemoAIPage() {
   }, [continuousVoice, speakingIndex, stopSpeech]);
 
   const speakWithBrowserFallback = useCallback(
-    (cleaned: string, msgIndex: number | null) => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    async (cleaned: string, msgIndex: number | null) => {
+      const finishAndMaybeRestart = () => {
         speakingRef.current = false;
         setSpeakingIndex(null);
         if (continuousVoiceRef.current) {
@@ -1897,6 +1921,11 @@ export default function NemoAIPage() {
             startContinuousRef.current?.();
           }, 300);
         }
+      };
+
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        setVoiceDiag('Voz do aparelho: indisponível neste navegador');
+        finishAndMaybeRestart();
         return;
       }
 
@@ -1904,17 +1933,61 @@ export default function NemoAIPage() {
         window.speechSynthesis.cancel();
       } catch {}
 
-      const voicesNow =
+      // No Android a lista de vozes pode vir vazia no primeiro uso;
+      // espera o voiceschanged antes de decidir (senão o aparelho
+      // fala com a voz padrão dele, que pode ser de Portugal).
+      let voicesNow =
         availableVoices.length > 0
           ? availableVoices
           : window.speechSynthesis.getVoices() || [];
-      const { voice, pitch } = pickMalePortugueseVoice(voicesNow);
+      if (voicesNow.length === 0) {
+        voicesNow = await new Promise<SpeechSynthesisVoice[]>((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            try {
+              window.speechSynthesis.removeEventListener(
+                'voiceschanged',
+                finish
+              );
+            } catch {}
+            resolve(window.speechSynthesis.getVoices() || []);
+          };
+          try {
+            window.speechSynthesis.addEventListener('voiceschanged', finish);
+          } catch {}
+          setTimeout(finish, 900);
+        });
+        if (voicesNow.length > 0) setAvailableVoices(voicesNow);
+      }
+
+      const { voice, pitch, hasPortuguese } =
+        pickMalePortugueseVoice(voicesNow);
+
+      if (!voice) {
+        // Nunca falar pt-PT em silêncio: avisa e não fala.
+        setVoiceDiag(
+          hasPortuguese
+            ? 'Voz do aparelho: só tem voz de Portugal (pt-PT), não falei'
+            : 'Voz do aparelho: nenhuma voz em português encontrada'
+        );
+        setVoiceNotice(
+          hasPortuguese
+            ? 'A voz do seu aparelho só tem português de Portugal, então não falei para não sair com esse sotaque. Ative a voz Jarvis ou instale a voz Português (Brasil) nas configurações de texto para fala do Android.'
+            : 'Não achei voz em português no seu aparelho. Ative a voz Jarvis ou instale a voz Português (Brasil) nas configurações de texto para fala do Android.'
+        );
+        finishAndMaybeRestart();
+        return;
+      }
+
+      setVoiceDiag(`Voz do aparelho: ${voice.name} (${voice.lang})`);
 
       const utterance = new SpeechSynthesisUtterance(cleaned);
       utterance.lang = 'pt-BR';
-      utterance.rate = 1.12;
+      utterance.rate = 1.05;
       utterance.pitch = pitch;
-      if (voice) utterance.voice = voice;
+      utterance.voice = voice;
 
       speakingRef.current = true;
       setSpeakingIndex(msgIndex);
@@ -1923,13 +1996,7 @@ export default function NemoAIPage() {
       const finishSpeech = () => {
         if (finished) return;
         finished = true;
-        speakingRef.current = false;
-        setSpeakingIndex(null);
-        if (continuousVoiceRef.current) {
-          restartTimerRef.current = setTimeout(() => {
-            startContinuousRef.current?.();
-          }, 300);
-        }
+        finishAndMaybeRestart();
       };
 
       utterance.onend = finishSpeech;
@@ -1957,7 +2024,7 @@ export default function NemoAIPage() {
       setVoiceNotice('');
 
       if (!jarvisVoice) {
-        speakWithBrowserFallback(cleaned, msgIndex);
+        void speakWithBrowserFallback(cleaned, msgIndex);
         return;
       }
 
@@ -1982,6 +2049,9 @@ export default function NemoAIPage() {
         });
 
         if (res.ok) {
+          const voiceName = res.headers.get('x-voice-name') || 'Brian';
+          const voiceEngine = res.headers.get('x-voice-engine') || 'ElevenLabs';
+          setVoiceDiag(`Voz: ${voiceName} · ${voiceEngine}`);
           const contentType = res.headers.get('content-type') || '';
           if (contentType.includes('audio')) {
             const audioBlob = await res.blob();
@@ -2015,7 +2085,10 @@ export default function NemoAIPage() {
               player.onended = finishAudio;
               player.onerror = () => {
                 finishAudio();
-                speakWithBrowserFallback(cleaned, msgIndex);
+                setVoiceNotice(
+                  'A voz Jarvis gerou o áudio, mas ele não tocou neste aparelho. Tentei a voz do aparelho.'
+                );
+                void speakWithBrowserFallback(cleaned, msgIndex);
               };
 
               await player.play();
@@ -2024,23 +2097,23 @@ export default function NemoAIPage() {
           }
         } else {
           const errData = await res.json().catch(() => ({}));
-          const detail =
-            typeof errData?.detail === 'string' ? errData.detail : '';
+          const reason =
+            typeof errData?.reason === 'string' && errData.reason
+              ? errData.reason
+              : 'falha temporária no serviço de voz';
           setVoiceNotice(
             res.status === 401
-              ? 'Voz Jarvis: entre com sua conta Google no NemoAI para usar a voz nova. Por enquanto, usei a voz do navegador.'
-              : res.status === 503
-                ? 'Voz Jarvis: a chave ELEVENLABS_API_KEY não foi encontrada no servidor. Por enquanto, usei a voz do navegador.'
-                : `Voz Jarvis falhou (erro ${res.status}${detail ? `: ${detail}` : ''}). Usei a voz do navegador desta vez.`
+              ? 'Voz Jarvis: entre com sua conta Google no NemoAI para usar a voz nova. Por enquanto, tentei a voz brasileira do aparelho.'
+              : `Voz Jarvis não falou agora: ${reason}. Tentei a voz brasileira do aparelho.`
           );
         }
       } catch {
         setVoiceNotice(
-          'Voz Jarvis: não consegui falar com o servidor de voz. Usei a voz do navegador desta vez.'
+          'Voz Jarvis: não consegui falar com o servidor de voz. Tentei a voz brasileira do aparelho.'
         );
       }
 
-      speakWithBrowserFallback(cleaned, msgIndex);
+      void speakWithBrowserFallback(cleaned, msgIndex);
     },
     [stopContinuousRecognition, stopSpeech, speakWithBrowserFallback, jarvisVoice]
   );
@@ -4489,6 +4562,14 @@ export default function NemoAIPage() {
             <div ref={messagesEndRef} />
           </div>
         </main>
+
+        {voiceDiag && (
+          <div className="shrink-0 bg-zinc-950 px-3 sm:px-4 pt-1.5">
+            <p className="max-w-3xl mx-auto text-[10px] leading-tight text-zinc-500">
+              {voiceDiag}
+            </p>
+          </div>
+        )}
 
         {voiceNotice && (
           <div className="shrink-0 bg-zinc-950 px-3 sm:px-4 pt-2">
