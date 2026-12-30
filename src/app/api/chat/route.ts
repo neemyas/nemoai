@@ -723,7 +723,9 @@ async function classifyImageRequest(
 Rules:
 - Use "real_photo" whenever the request names real people, celebrities, athletes, places, or events, even two real people together in a normal pose (e.g. "foto da Anitta", "Gustavo Lima abraçado com Silvio Santos", "Neymar com a camisa do Brasil"). AI generators cannot reproduce real faces, so real people must be searched as real photos first.
 - Use "ai_generate" only for invented/fictional subjects, fantasy situations, impossible costumes/scenes, or when the user explicitly asks to draw/illustrate/create art (e.g. "um robô na lua", "desenhe um castelo", "Pelé de cowboy montado num dinossauro").
-- In "englishPrompt", NEVER ask to reproduce a named real person's face. Describe generic people matching the scene instead (ages, genders, clothing, pose), with no celebrity names.
+- "correctedSubject" must keep the FULL request: person + action/emotion/clothing/context (e.g. "Yuri Alberto chorando", never just "Yuri Alberto").
+- "searchQuery" must be precise: the person's name in quotes plus the action/emotion/context words (e.g. "\"Yuri Alberto\" chorando lágrimas").
+- In "englishPrompt", NEVER ask to reproduce a named real person's face. Describe generic people matching the scene instead (ages, genders, clothing, pose), with no celebrity names. Follow the request literally: same number of people, same action/emotion, no extra people or unrelated elements.
 Return ONLY the JSON object, no markdown.`,
         },
         { role: 'user', content: rawRequest },
@@ -1548,6 +1550,41 @@ ${live.text}
         PHOTO_EDIT_PHRASE.test(cleanNoTag) ||
         (IMAGE_WORD.test(cleanNoTag) && IMAGE_VERB.test(cleanNoTag)));
 
+    const historyUserTexts: string[] = (
+      Array.isArray(body?.messages) ? body.messages : []
+    )
+      .filter(
+        (m: unknown) =>
+          m &&
+          typeof m === 'object' &&
+          (m as { role?: unknown }).role === 'user' &&
+          typeof (m as { content?: unknown }).content === 'string'
+      )
+      .map((m: unknown) =>
+        String((m as { content: string }).content)
+          .replace(/^\[Instrução de estilo:[^\]]*\]\s*/i, '')
+          .trim()
+      )
+      .filter(Boolean);
+    const previousUserTexts = historyUserTexts.slice(0, -1).slice(-4);
+    const lastImageRequest = [...previousUserTexts]
+      .reverse()
+      .find(
+        (text) =>
+          (IMAGE_WORD.test(text) && IMAGE_VERB.test(text)) ||
+          /\b(desenha|desenhe|ilustra|ilustre)\b/i.test(text)
+      );
+    const isImageFollowUp = Boolean(
+      lastImageRequest &&
+        cleanNoTag.length <= 90 &&
+        /^(quero|agora|mais|menos|sem|com|coloca|coloque|tira|tire|muda|mude|troca|troque|deixa|deixe|faz|faça|outra|outro|de novo|repete|repita|assim|desse jeito|nesse estilo)\b/i.test(
+          cleanNoTag
+        )
+    );
+    const imageRequestText = isImageFollowUp
+      ? `${lastImageRequest} — ajuste pedido agora: ${cleanNoTag}`
+      : cleanNoTag;
+
     const wantsImage =
       !hasFile &&
       !codeMode &&
@@ -1556,6 +1593,11 @@ ${live.text}
           (generateImage ||
             mode === 'Imagem' ||
             mode === '+18' ||
+            isImageFollowUp ||
+            /\b(desenha|desenhe|ilustra|ilustre)\b/i.test(cleanNoTag) ||
+            /\b(quero ver|me mostra|mostra pra mim|gera uma|cria uma|faz uma|manda uma|envia uma)\b/i.test(
+              cleanNoTag
+            ) ||
             (IMAGE_WORD.test(cleanNoTag) && IMAGE_VERB.test(cleanNoTag)))));
 
     if (wantsImage) {
@@ -1599,13 +1641,13 @@ ${live.text}
         null;
       let realPhotoMissedSubject = '';
       if (!parsedImage && !nsfwNeeded) {
-        const plan = await classifyImageRequest(cleanNoTag, textModel);
+        const plan = await classifyImageRequest(imageRequestText, textModel);
         imagePlan = plan;
 
         if (plan.action === 'real_photo') {
           const attempts = [
-            `${plan.searchQuery} foto`,
-            `${plan.correctedSubject} juntos foto`,
+            plan.searchQuery,
+            `${plan.correctedSubject} foto`,
             plan.correctedSubject,
           ];
           let live = await searchRealWeb(attempts[0], true);
@@ -1657,7 +1699,7 @@ ${live.text}
       // +18 (todos os planos, dentro da cota): personagem fictício adulto via Pollinations,
       // pois a OpenAI bloqueia conteúdo explícito.
       if (nsfwNeeded) {
-        const plan = await classifyImageRequest(cleanNoTag, textModel);
+        const plan = await classifyImageRequest(imageRequestText, textModel);
         if (plan.action === 'real_photo') {
           return NextResponse.json({
             reply:
@@ -1780,7 +1822,7 @@ ${live.text}
 
       if (quota.planId === 'free' || imageEngine === 'free') {
         const plan =
-          imagePlan || (await classifyImageRequest(cleanNoTag, textModel));
+          imagePlan || (await classifyImageRequest(imageRequestText, textModel));
         const seed = Math.floor(Math.random() * 1_000_000);
         const freeImageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
           plan.englishPrompt
@@ -1830,7 +1872,7 @@ ${live.text}
         } catch {}
       } else {
         const plan =
-          imagePlan || (await classifyImageRequest(cleanNoTag, textModel));
+          imagePlan || (await classifyImageRequest(imageRequestText, textModel));
         promptEn = plan.englishPrompt;
       }
 

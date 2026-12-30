@@ -3269,6 +3269,18 @@ export default function NemoAIPage() {
         /\b(coloca|coloque|tira|remove|adiciona|troca|muda|transforma|edita|fundo|roupa|chap[eé]u|em mim|na foto)\b/i.test(
           rawText
         )) ||
+      /\b(desenha|desenhe|ilustra|ilustre|quero ver|me mostra|gera uma|cria uma|faz uma|manda uma|envia uma)\b/i.test(
+        rawText
+      ) ||
+      (rawText.length <= 90 &&
+        /^(quero|agora|mais|menos|sem|com|coloca|tira|muda|troca|deixa|faz|outra|de novo)\b/i.test(
+          rawText
+        ) &&
+        messages.some(
+          (m) =>
+            m.role === 'user' &&
+            /\b(imagem|foto|desenh\w*)\b/i.test(m.content)
+        )) ||
       (/\b(imagem|foto|desenh\w*)\b/i.test(rawText) &&
         /\b(gera|cria|crie|faz|fa[cç]a|manda|envia|quero|mostra)\b/i.test(
           rawText
