@@ -1708,7 +1708,7 @@ ${live.text}
           });
         }
         const seed = Math.floor(Math.random() * 1_000_000);
-        const adultPrompt = `fictional adult character over 25 years old, ${plan.englishPrompt}`;
+        const adultPrompt = `fictional adult character over 25 years old, ${plan.englishPrompt}, ultra realistic photograph, shot on DSLR, natural skin texture with visible pores, realistic anatomy, soft natural lighting, sharp focus, candid photo, not illustration, not cartoon, not CGI`;
         const adultImageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
           adultPrompt
         )}?width=768&height=768&seed=${seed}&safe=false`;
@@ -1824,8 +1824,15 @@ ${live.text}
         const plan =
           imagePlan || (await classifyImageRequest(imageRequestText, textModel));
         const seed = Math.floor(Math.random() * 1_000_000);
+        const wantsIllustration =
+          /\b(anime|desenh\w*|ilustra\w*|cartoon|pintura|aquarela|pixel art|3d render)\b/i.test(
+            imageRequestText
+          );
+        const freePrompt = wantsIllustration
+          ? plan.englishPrompt
+          : `${plan.englishPrompt}, ultra realistic photograph, shot on DSLR, natural skin texture, realistic anatomy, natural lighting, sharp focus, candid photo, not illustration, not cartoon, not CGI`;
         const freeImageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
-          plan.englishPrompt
+          freePrompt
         )}?width=768&height=768&seed=${seed}&safe=true`;
         const reply = realPhotoMissedSubject
           ? `Não encontrei uma foto real de ${realPhotoMissedSubject} na internet, então criei uma imagem ilustrativa genérica da cena — não são as pessoas de verdade, porque a IA gratuita não reproduz rostos reais. Ela pode levar alguns segundos para carregar.`
