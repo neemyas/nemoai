@@ -3,10 +3,13 @@ package com.nemoai.app;
 import android.Manifest;
 import android.app.Activity;
 import android.content.ClipData;
+import android.content.ComponentName;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.provider.Settings;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -39,7 +42,9 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -68,6 +73,10 @@ public class JarvisPanelActivity extends Activity {
     private LinearLayout loginBox;
     private EditText codeInput;
     private View sheet;
+    private LinearLayout pill;
+    private Button micSettingsButton;
+    private final Set<String> triedRecognizers = new HashSet<>();
+    private int busyRetries;
 
     private SpeechRecognizer recognizer;
     private MediaPlayer player;
@@ -113,102 +122,92 @@ public class JarvisPanelActivity extends Activity {
         root.setBackgroundColor(Color.TRANSPARENT);
         root.setOnClickListener(v -> closePanel());
 
-        sheet = new LinearLayout(this);
-        LinearLayout box = (LinearLayout) sheet;
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(22), dp(10), dp(22), dp(20));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.rgb(16, 18, 24));
-        bg.setCornerRadii(new float[]{
-                dp(28), dp(28), dp(28), dp(28), 0, 0, 0, 0});
-        box.setBackground(bg);
-        box.setOnClickListener(v -> { /* toque na folha não fecha */ });
-        box.setOnTouchListener((v, event) -> {
-            // Deslizar a folha para baixo fecha o painel.
-            if (event.getAction() == MotionEvent.ACTION_DOWN) {
-                sheetDownY = event.getRawY();
-            } else if (event.getAction() == MotionEvent.ACTION_MOVE) {
-                float dy = event.getRawY() - sheetDownY;
-                if (dy > 0) sheet.setTranslationY(dy);
-            } else if (event.getAction() == MotionEvent.ACTION_UP
-                    || event.getAction() == MotionEvent.ACTION_CANCEL) {
-                if (sheet.getTranslationY() > dp(90)) {
-                    closePanel();
-                } else {
-                    sheet.animate().translationY(0f).setDuration(160).start();
-                }
-            }
-            return false;
-        });
+        // Visual mínimo pedido pelo Neminho: só a bolinha pulsando
+        // flutuando embaixo, com uma pílula pequena de status acima.
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setGravity(Gravity.CENTER_HORIZONTAL);
+        column.setPadding(dp(24), 0, dp(24), dp(30));
+        sheet = column;
+        column.setOnClickListener(v -> { /* toque no painel não fecha */ });
 
-        // Alça de arrastar.
-        View handle = new View(this);
-        GradientDrawable handleBg = new GradientDrawable();
-        handleBg.setColor(Color.rgb(82, 90, 106));
-        handleBg.setCornerRadius(dp(3));
-        handle.setBackground(handleBg);
-        LinearLayout.LayoutParams handleParams =
-                new LinearLayout.LayoutParams(dp(44), dp(5));
-        handleParams.gravity = Gravity.CENTER_HORIZONTAL;
-        handleParams.bottomMargin = dp(12);
-        box.addView(handle, handleParams);
+        pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.VERTICAL);
+        pill.setPadding(dp(18), dp(12), dp(18), dp(12));
+        GradientDrawable pillBg = new GradientDrawable();
+        pillBg.setColor(Color.argb(222, 16, 18, 24));
+        pillBg.setCornerRadius(dp(24));
+        pillBg.setStroke(dp(1), Color.argb(90, 56, 189, 248));
+        pill.setBackground(pillBg);
+        pill.setVisibility(View.GONE);
 
-        // Cabeçalho: JARVIS + Encerrar.
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = new TextView(this);
-        title.setText("JARVIS");
-        title.setTextColor(Color.rgb(125, 211, 252));
-        title.setTextSize(12);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setLetterSpacing(0.18f);
-        header.addView(title, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button close = pillButton("✕  Encerrar");
-        close.setOnClickListener(v -> closePanel());
-        header.addView(close);
-        box.addView(header);
-
-        // Orbe azul pulsando.
-        orb = new JarvisOrbView(this);
-        LinearLayout.LayoutParams orbParams =
-                new LinearLayout.LayoutParams(dp(168), dp(168));
-        orbParams.gravity = Gravity.CENTER_HORIZONTAL;
-        orbParams.topMargin = dp(8);
-        orb.setOnClickListener(v -> onOrbTap());
-        box.addView(orb, orbParams);
-
-        statusText = centeredText(16, Color.rgb(186, 230, 253));
+        statusText = centeredText(15, Color.rgb(186, 230, 253));
         statusText.setTypeface(Typeface.DEFAULT_BOLD);
-        box.addView(statusText);
+        pill.addView(statusText);
 
-        userText = centeredText(14, Color.rgb(161, 170, 184));
-        userText.setPadding(0, dp(10), 0, 0);
-        box.addView(userText);
+        userText = centeredText(13, Color.rgb(161, 170, 184));
+        userText.setPadding(0, dp(6), 0, 0);
+        userText.setVisibility(View.GONE);
+        pill.addView(userText);
 
-        replyText = centeredText(15, Color.rgb(241, 245, 249));
+        replyText = centeredText(14, Color.rgb(241, 245, 249));
         replyText.setPadding(0, dp(6), 0, 0);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(replyText);
+        scroll.setVisibility(View.GONE);
+        scroll.setTag("replyScroll");
         LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(96));
-        box.addView(scroll, scrollParams);
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        pill.addView(scroll, scrollParams);
+
+        micSettingsButton = pillButton("Abrir configurações do app");
+        micSettingsButton.setVisibility(View.GONE);
+        micSettingsButton.setOnClickListener(v -> openAppSettings());
+        LinearLayout.LayoutParams micParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        micParams.gravity = Gravity.CENTER_HORIZONTAL;
+        micParams.topMargin = dp(10);
+        pill.addView(micSettingsButton, micParams);
 
         loginBox = buildLoginBox();
-        box.addView(loginBox);
+        pill.addView(loginBox);
 
-        TextView hint = centeredText(11, Color.rgb(100, 116, 139));
-        hint.setText("Toque no orbe para interromper ou voltar a ouvir. "
-                + "Deslize para baixo ou toque fora para fechar.");
-        hint.setPadding(0, dp(12), 0, 0);
-        box.addView(hint);
+        LinearLayout.LayoutParams pillParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        pillParams.bottomMargin = dp(6);
+        column.addView(pill, pillParams);
 
-        FrameLayout.LayoutParams sheetParams = new FrameLayout.LayoutParams(
+        // Bolinha + X pequeno no canto dela.
+        FrameLayout orbBox = new FrameLayout(this);
+        orb = new JarvisOrbView(this);
+        orb.setOnClickListener(v -> onOrbTap());
+        orbBox.addView(orb, new FrameLayout.LayoutParams(dp(128), dp(128)));
+        Button close = new Button(this);
+        close.setText("✕");
+        close.setTextColor(Color.rgb(226, 232, 240));
+        close.setTextSize(12);
+        GradientDrawable closeBg = new GradientDrawable();
+        closeBg.setColor(Color.argb(200, 30, 41, 59));
+        closeBg.setCornerRadius(dp(999));
+        close.setBackground(closeBg);
+        close.setPadding(0, 0, 0, 0);
+        close.setOnClickListener(v -> closePanel());
+        FrameLayout.LayoutParams closeParams =
+                new FrameLayout.LayoutParams(dp(32), dp(32), Gravity.TOP | Gravity.END);
+        orbBox.addView(close, closeParams);
+        LinearLayout.LayoutParams orbBoxParams = new LinearLayout.LayoutParams(
+                dp(128), dp(128));
+        orbBoxParams.gravity = Gravity.CENTER_HORIZONTAL;
+        column.addView(orbBox, orbBoxParams);
+
+        FrameLayout.LayoutParams columnParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM);
-        root.addView(sheet, sheetParams);
+        root.addView(column, columnParams);
         return root;
     }
 
@@ -291,8 +290,9 @@ public class JarvisPanelActivity extends Activity {
 
     private void animateSheetIn() {
         sheet.post(() -> {
-            sheet.setTranslationY(sheet.getHeight());
-            sheet.animate().translationY(0f).setDuration(260).start();
+            sheet.setTranslationY(dp(60));
+            sheet.setAlpha(0f);
+            sheet.animate().translationY(0f).alpha(1f).setDuration(240).start();
         });
     }
 
@@ -306,7 +306,8 @@ public class JarvisPanelActivity extends Activity {
         loginBox.setVisibility(View.GONE);
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
-            setStatus("Preciso do microfone para ouvir você");
+            setStatus("Preciso da permissão do microfone para ouvir você.");
+            micSettingsButton.setVisibility(View.GONE);
             requestPermissions(
                     new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
             return;
@@ -323,7 +324,11 @@ public class JarvisPanelActivity extends Activity {
                 && results[0] == PackageManager.PERMISSION_GRANTED) {
             startListening();
         } else if (requestCode == REQ_MIC) {
-            setStatus("Sem microfone não consigo ouvir. Toque no orbe para tentar de novo.");
+            setStatus("Preciso da permissão do microfone para ouvir você.");
+            micSettingsButton.setVisibility(
+                    shouldShowRequestPermissionRationale(
+                            Manifest.permission.RECORD_AUDIO)
+                            ? View.GONE : View.VISIBLE);
             orb.setState(JarvisOrbView.STATE_IDLE);
         }
     }
@@ -341,78 +346,215 @@ public class JarvisPanelActivity extends Activity {
         }
     }
 
+    /**
+     * Candidatos de reconhecimento, Google primeiro, NUNCA o nosso
+     * próprio JarvisRecognitionService: ele só existe para o contrato
+     * do assistente e responde ERROR_CLIENT. Se o padrão do sistema
+     * cair nele (foi o que aconteceu no Poco), o painel não ouve.
+     */
+    private List<ComponentName> recognizerCandidates() {
+        List<ComponentName> google = new ArrayList<>();
+        List<ComponentName> others = new ArrayList<>();
+        try {
+            Intent query = new Intent(
+                    android.speech.RecognitionService.SERVICE_INTERFACE);
+            for (ResolveInfo info : getPackageManager()
+                    .queryIntentServices(query, 0)) {
+                if (info.serviceInfo == null) continue;
+                String pkg = info.serviceInfo.packageName;
+                if (pkg.equals(getPackageName())) continue;
+                ComponentName component =
+                        new ComponentName(pkg, info.serviceInfo.name);
+                if (pkg.startsWith("com.google.")) google.add(component);
+                else others.add(component);
+            }
+        } catch (Exception ignored) {
+        }
+        // Componente clássico do app do Google, mesmo se a consulta
+        // de pacotes não enxergar o serviço.
+        ComponentName classic = new ComponentName(
+                "com.google.android.googlequicksearchbox",
+                "com.google.android.voicesearch.serviceapi.GoogleRecognitionService");
+        if (!google.contains(classic)) google.add(0, classic);
+        google.addAll(others);
+        return google;
+    }
+
+    private SpeechRecognizer createRecognizer() {
+        for (ComponentName component : recognizerCandidates()) {
+            String key = component.flattenToShortString();
+            if (triedRecognizers.contains(key)) continue;
+            triedRecognizers.add(key);
+            try {
+                SpeechRecognizer created =
+                        SpeechRecognizer.createSpeechRecognizer(this, component);
+                if (created != null) return created;
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
     private void startListening() {
         if (closed || listening || speaking || thinking) return;
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            startFlow();
+            return;
+        }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            setStatus("Reconhecimento de voz não disponível neste aparelho.");
+            setStatus("Este aparelho não tem reconhecimento de voz ativo. "
+                    + "Ative o app do Google e toque no orbe.");
             orb.setState(JarvisOrbView.STATE_IDLE);
             return;
         }
         if (recognizer == null) {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
-            recognizer.setRecognitionListener(new RecognitionListener() {
-                @Override public void onReadyForSpeech(Bundle params) {
-                    listening = true;
-                    setStatus("Ouvindo... pode falar");
-                    orb.setState(JarvisOrbView.STATE_LISTENING);
-                }
-                @Override public void onBeginningOfSpeech() {}
-                @Override public void onRmsChanged(float rmsdB) {}
-                @Override public void onBufferReceived(byte[] buffer) {}
-                @Override public void onEndOfSpeech() {
-                    listening = false;
-                }
-                @Override public void onError(int error) {
-                    listening = false;
-                    if (closed || speaking || thinking) return;
-                    if (error == SpeechRecognizer.ERROR_NO_MATCH
-                            || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                        setStatus("Não ouvi nada. Toque no orbe e fale de novo.");
-                    } else if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                        setStatus("Preciso do microfone para ouvir você");
-                    } else {
-                        setStatus("Tive um probleminha para ouvir. Toque no orbe.");
-                    }
-                    orb.setState(JarvisOrbView.STATE_IDLE);
-                }
-                @Override public void onResults(Bundle results) {
-                    listening = false;
-                    ArrayList<String> heard = results.getStringArrayList(
-                            SpeechRecognizer.RESULTS_RECOGNITION);
-                    if (heard == null || heard.isEmpty()
-                            || heard.get(0).trim().isEmpty()) {
-                        setStatus("Não ouvi nada. Toque no orbe e fale de novo.");
-                        orb.setState(JarvisOrbView.STATE_IDLE);
-                        return;
-                    }
-                    askJarvis(heard.get(0).trim());
-                }
-                @Override public void onPartialResults(Bundle partial) {
-                    ArrayList<String> heard = partial.getStringArrayList(
-                            SpeechRecognizer.RESULTS_RECOGNITION);
-                    if (heard != null && !heard.isEmpty()) {
-                        userText.setText(heard.get(0));
-                    }
-                }
-                @Override public void onEvent(int eventType, Bundle params) {}
-            });
+            recognizer = createRecognizer();
+            if (recognizer == null) {
+                setStatus("Não achei um serviço de voz neste aparelho. "
+                        + "Toque no orbe para tentar de novo.");
+                orb.setState(JarvisOrbView.STATE_IDLE);
+                return;
+            }
+            recognizer.setRecognitionListener(recognitionListener());
         }
         Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR");
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "pt-BR");
         intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+        intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false);
+        intent.putExtra(
+                RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                1800);
+        intent.putExtra(
+                RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                1200);
         try {
             recognizer.startListening(intent);
             listening = true;
-            setStatus("Ouvindo... pode falar");
+            micSettingsButton.setVisibility(View.GONE);
+            setStatus("Ouvindo...");
             orb.setState(JarvisOrbView.STATE_LISTENING);
         } catch (Exception e) {
             listening = false;
-            setStatus("Tive um probleminha para ouvir. Toque no orbe.");
+            retryWithNextRecognizer("Não consegui começar a ouvir.");
+        }
+    }
+
+    /** Serviço falhou: destrói e tenta o próximo candidato uma vez. */
+    private void retryWithNextRecognizer(String fallbackMessage) {
+        if (recognizer != null) {
+            try { recognizer.destroy(); } catch (Exception ignored) {}
+            recognizer = null;
+        }
+        if (closed || speaking || thinking) return;
+        boolean hasNext = false;
+        for (ComponentName component : recognizerCandidates()) {
+            if (!triedRecognizers.contains(component.flattenToShortString())) {
+                hasNext = true;
+                break;
+            }
+        }
+        if (hasNext) {
+            setStatus("Ouvindo...");
+            main.postDelayed(this::startListening, 450);
+        } else {
+            triedRecognizers.clear();
+            setStatus(fallbackMessage + " Toque no orbe para tentar de novo.");
             orb.setState(JarvisOrbView.STATE_IDLE);
         }
+    }
+
+    private RecognitionListener recognitionListener() {
+        return new RecognitionListener() {
+            @Override public void onReadyForSpeech(Bundle params) {
+                listening = true;
+                busyRetries = 0;
+                setStatus("Ouvindo...");
+                orb.setState(JarvisOrbView.STATE_LISTENING);
+            }
+            @Override public void onBeginningOfSpeech() {}
+            @Override public void onRmsChanged(float rmsdB) {}
+            @Override public void onBufferReceived(byte[] buffer) {}
+            @Override public void onEndOfSpeech() {
+                listening = false;
+            }
+            @Override public void onError(int error) {
+                listening = false;
+                if (closed || speaking || thinking) return;
+                switch (error) {
+                    case SpeechRecognizer.ERROR_NO_MATCH:
+                    case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
+                        setStatus("Não ouvi nada. Toque no orbe e fale de novo.");
+                        orb.setState(JarvisOrbView.STATE_IDLE);
+                        break;
+                    case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
+                        setStatus("Preciso da permissão do microfone para ouvir você.");
+                        micSettingsButton.setVisibility(View.VISIBLE);
+                        orb.setState(JarvisOrbView.STATE_IDLE);
+                        break;
+                    case SpeechRecognizer.ERROR_AUDIO:
+                        setStatus("O microfone está ocupado por outro app. "
+                                + "Feche ele e toque no orbe.");
+                        orb.setState(JarvisOrbView.STATE_IDLE);
+                        break;
+                    case SpeechRecognizer.ERROR_NETWORK:
+                    case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
+                        setStatus("Sem internet para ouvir agora. "
+                                + "Confira a conexão e toque no orbe.");
+                        orb.setState(JarvisOrbView.STATE_IDLE);
+                        break;
+                    case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
+                        if (busyRetries < 2) {
+                            busyRetries++;
+                            main.postDelayed(
+                                    JarvisPanelActivity.this::startListening, 700);
+                        } else {
+                            busyRetries = 0;
+                            retryWithNextRecognizer(
+                                    "O serviço de voz está ocupado.");
+                        }
+                        break;
+                    case 12: // ERROR_LANGUAGE_NOT_SUPPORTED (API 31+)
+                    case 13: // ERROR_LANGUAGE_UNAVAILABLE (API 31+)
+                        retryWithNextRecognizer(
+                                "O português não está disponível neste serviço de voz.");
+                        break;
+                    case SpeechRecognizer.ERROR_CLIENT:
+                    case SpeechRecognizer.ERROR_SERVER:
+                    case 11: // ERROR_SERVER_DISCONNECTED (API 31+)
+                    default:
+                        retryWithNextRecognizer(
+                                "O serviço de voz não respondeu.");
+                        break;
+                }
+            }
+            @Override public void onResults(Bundle results) {
+                listening = false;
+                busyRetries = 0;
+                ArrayList<String> heard = results.getStringArrayList(
+                        SpeechRecognizer.RESULTS_RECOGNITION);
+                if (heard == null || heard.isEmpty()
+                        || heard.get(0).trim().isEmpty()) {
+                    setStatus("Não ouvi nada. Toque no orbe e fale de novo.");
+                    orb.setState(JarvisOrbView.STATE_IDLE);
+                    return;
+                }
+                askJarvis(heard.get(0).trim());
+            }
+            @Override public void onPartialResults(Bundle partial) {
+                ArrayList<String> heard = partial.getStringArrayList(
+                        SpeechRecognizer.RESULTS_RECOGNITION);
+                if (heard != null && !heard.isEmpty()) {
+                    setUserText(heard.get(0));
+                }
+            }
+            @Override public void onEvent(int eventType, Bundle params) {}
+        };
     }
 
     private void stopListening() {
@@ -423,7 +565,7 @@ public class JarvisPanelActivity extends Activity {
     }
 
     private void askJarvis(String message) {
-        userText.setText(message);
+        setUserText(message);
         if (isStopCommand(message)) {
             setStatus("Toque no orbe para falar");
             orb.setState(JarvisOrbView.STATE_IDLE);
@@ -444,7 +586,7 @@ public class JarvisPanelActivity extends Activity {
                 main.post(() -> {
                     thinking = false;
                     if (closed) return;
-                    replyText.setText(cleanForDisplay(reply));
+                    setReplyText(cleanForDisplay(reply));
                     speak(reply);
                 });
             } catch (JarvisApi.ApiException e) {
@@ -682,6 +824,35 @@ public class JarvisPanelActivity extends Activity {
 
     private void setStatus(String text) {
         statusText.setText(text);
+        pill.setVisibility(View.VISIBLE);
+    }
+
+    private void setUserText(String text) {
+        userText.setText(text);
+        userText.setVisibility(text == null || text.isEmpty()
+                ? View.GONE : View.VISIBLE);
+        if (userText.getVisibility() == View.VISIBLE) {
+            pill.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void setReplyText(String text) {
+        replyText.setText(text);
+        View scroll = pill.findViewWithTag("replyScroll");
+        if (scroll != null) {
+            scroll.setVisibility(text == null || text.isEmpty()
+                    ? View.GONE : View.VISIBLE);
+        }
+        if (text != null && !text.isEmpty()) pill.setVisibility(View.VISIBLE);
+    }
+
+    private void openAppSettings() {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (Exception ignored) {
+        }
     }
 
     private void closePanel() {
@@ -689,7 +860,7 @@ public class JarvisPanelActivity extends Activity {
         closed = true;
         stopListening();
         stopSpeaking();
-        sheet.animate().translationY(sheet.getHeight())
+        sheet.animate().translationY(dp(80)).alpha(0f)
                 .setDuration(200)
                 .withEndAction(this::finish)
                 .start();

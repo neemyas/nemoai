@@ -15,6 +15,11 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
         </intent>
+        <!-- Enxergar os serviços de reconhecimento de voz (Google)
+             para o painel não cair no nosso próprio serviço. -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
     </queries>
 
     <application
