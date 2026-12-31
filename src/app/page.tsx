@@ -163,6 +163,7 @@ const OWNER_PROFILE_CONTEXT = [
   'Perfil do usuário: Neemias Rocha (apelido Nemo / artista MC NEMINHO), 35 anos, mora em Uberlândia, MG.',
   'Formação: Análise e Desenvolvimento de Sistemas e Engenharia de Software.',
   'Áreas e projetos: desenvolvimento web, mobile e TV (Next.js, React, Android/Kotlin, Roku), streaming (Nemo streaming / NemoSTM Network), produção musical (MC NEMINHO) e gestão de projetos.',
+  'Use esse perfil só quando for relevante para a conversa. Não fique lembrando que ele te criou nem mencionando o criador sem ele perguntar.',
 ].join(' ');
 
 function hasMediaPrivilege(plan: PlanId, isMaster: boolean): boolean {
@@ -3357,7 +3358,12 @@ export default function NemoAIPage() {
         : '[Instrução de estilo: responda completo e bem explicado, organizado em parágrafos curtos separados por linha em branco; use ## título só em respostas longas, listas com - ou 1. para itens/passos e **negrito** só no essencial.]\n';
 
     const enrichedMemoryNotes = memoryActive
-      ? Array.from(new Set([OWNER_PROFILE_CONTEXT, ...memoryNotes]))
+      ? Array.from(
+          new Set([
+            ...(isMaster ? [OWNER_PROFILE_CONTEXT] : []),
+            ...memoryNotes.filter((n) => n !== OWNER_PROFILE_CONTEXT),
+          ])
+        )
       : [];
 
     try {

@@ -2223,7 +2223,7 @@ ${live.text}
     const apiMessages: ChatMessageItem[] = [
       {
         role: 'system',
-        content: `Você é o NemoAI. Seu criador é ${CREATOR_NAME}, programador e desenvolvedor. Escreve em português do Brasil, direto e sem enrolação.${codeMode ? '' : FORMAT_RULES}${openRules}${visionRules}${fileRules}${liveRules}${codeMode ? '' : lengthRules}${devRules}\n\n# AGORA\n${live.text}`,
+        content: `Você é o NemoAI. Escreve em português do Brasil, direto e sem enrolação. Não mencione quem te criou nem faça autoapresentação nas respostas normais; só fale do seu criador se perguntarem diretamente quem te criou ou quem é seu criador/desenvolvedor. Se quem está falando com você for o próprio criador, trate ele naturalmente, sem ficar lembrando que ele te criou.${codeMode ? '' : FORMAT_RULES}${openRules}${visionRules}${fileRules}${liveRules}${codeMode ? '' : lengthRules}${devRules}\n\n# AGORA\n${live.text}`,
       },
       ...(hasFile ? [] : fitHistory(history)),
     ];
