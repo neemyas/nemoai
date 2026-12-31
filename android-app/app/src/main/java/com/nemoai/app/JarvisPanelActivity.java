@@ -87,6 +87,18 @@ public class JarvisPanelActivity extends Activity {
     private boolean thinking;
     private boolean closed;
     private float sheetDownY;
+    // Última transcrição parcial da frase atual. No Poco/HyperOS o
+    // resultado final (onResults) às vezes nunca chega (print do
+    // Neminho: "boa noite" transcrito e nada acontecia), então a
+    // parcial estável vira a mensagem pelo watchdog abaixo.
+    private String lastPartial = "";
+    private boolean phraseSubmitted;
+    private final Runnable partialWatchdog = () -> {
+        if (!closed && !thinking && !speaking && !phraseSubmitted
+                && lastPartial != null && !lastPartial.trim().isEmpty()) {
+            submitHeard(lastPartial.trim());
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -337,6 +349,10 @@ public class JarvisPanelActivity extends Activity {
         if (speaking) {
             stopSpeaking();
             startListening();
+        } else if (listening && lastPartial != null
+                && !lastPartial.trim().isEmpty()) {
+            // Toque na bolinha com frase já transcrita: envia a frase.
+            submitHeard(lastPartial.trim());
         } else if (listening) {
             stopListening();
             setStatus("Toque no orbe para falar");
@@ -429,11 +445,17 @@ public class JarvisPanelActivity extends Activity {
         intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false);
         intent.putExtra(
                 RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                1800);
+                1200);
         intent.putExtra(
                 RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                1200);
+                800);
+        intent.putExtra(
+                RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+                0);
         try {
+            lastPartial = "";
+            phraseSubmitted = false;
+            main.removeCallbacks(partialWatchdog);
             recognizer.startListening(intent);
             listening = true;
             micSettingsButton.setVisibility(View.GONE);
@@ -482,10 +504,24 @@ public class JarvisPanelActivity extends Activity {
             @Override public void onBufferReceived(byte[] buffer) {}
             @Override public void onEndOfSpeech() {
                 listening = false;
+                // Fala acabou: se o resultado final não vier logo,
+                // a parcial estável é enviada pelo watchdog.
+                if (!phraseSubmitted && lastPartial != null
+                        && !lastPartial.trim().isEmpty()) {
+                    main.removeCallbacks(partialWatchdog);
+                    main.postDelayed(partialWatchdog, 900);
+                }
             }
             @Override public void onError(int error) {
                 listening = false;
                 if (closed || speaking || thinking) return;
+                // Já tinha frase transcrita: usa ela em vez de
+                // descartar (NO_MATCH/SPEECH_TIMEOUT com parcial).
+                if (!phraseSubmitted && lastPartial != null
+                        && !lastPartial.trim().isEmpty()) {
+                    submitHeard(lastPartial.trim());
+                    return;
+                }
                 switch (error) {
                     case SpeechRecognizer.ERROR_NO_MATCH:
                     case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
@@ -536,21 +572,34 @@ public class JarvisPanelActivity extends Activity {
             @Override public void onResults(Bundle results) {
                 listening = false;
                 busyRetries = 0;
+                if (phraseSubmitted) return;
                 ArrayList<String> heard = results.getStringArrayList(
                         SpeechRecognizer.RESULTS_RECOGNITION);
-                if (heard == null || heard.isEmpty()
-                        || heard.get(0).trim().isEmpty()) {
+                String text = (heard == null || heard.isEmpty())
+                        ? "" : heard.get(0).trim();
+                if (text.isEmpty()) text = lastPartial.trim();
+                if (text.isEmpty()) {
+                    main.removeCallbacks(partialWatchdog);
                     setStatus("Não ouvi nada. Toque no orbe e fale de novo.");
                     orb.setState(JarvisOrbView.STATE_IDLE);
                     return;
                 }
-                askJarvis(heard.get(0).trim());
+                submitHeard(text);
             }
             @Override public void onPartialResults(Bundle partial) {
                 ArrayList<String> heard = partial.getStringArrayList(
                         SpeechRecognizer.RESULTS_RECOGNITION);
                 if (heard != null && !heard.isEmpty()) {
-                    setUserText(heard.get(0));
+                    String text = heard.get(0).trim();
+                    if (!text.isEmpty() && !text.equals(lastPartial)) {
+                        lastPartial = text;
+                        setUserText(text);
+                        // Parcial nova reinicia o watchdog: frase com
+                        // pausa natural não é cortada no meio; parcial
+                        // estável por 1,2s vira mensagem enviada.
+                        main.removeCallbacks(partialWatchdog);
+                        main.postDelayed(partialWatchdog, 1200);
+                    }
                 }
             }
             @Override public void onEvent(int eventType, Bundle params) {}
@@ -559,12 +608,32 @@ public class JarvisPanelActivity extends Activity {
 
     private void stopListening() {
         listening = false;
+        main.removeCallbacks(partialWatchdog);
         if (recognizer != null) {
             try { recognizer.cancel(); } catch (Exception ignored) {}
         }
     }
 
+    /**
+     * Fecha a frase ouvida (final, parcial estável, erro com parcial
+     * ou toque na bolinha) e segue a conversa: Pensando -> resposta
+     * na pílula -> voz Jarvis -> volta a ouvir sozinho.
+     */
+    private void submitHeard(String message) {
+        if (closed || thinking || speaking || phraseSubmitted) return;
+        if (message == null || message.trim().isEmpty()) return;
+        phraseSubmitted = true;
+        main.removeCallbacks(partialWatchdog);
+        listening = false;
+        if (recognizer != null) {
+            try { recognizer.cancel(); } catch (Exception ignored) {}
+        }
+        lastPartial = "";
+        askJarvis(message.trim());
+    }
+
     private void askJarvis(String message) {
+        if (thinking) return;
         setUserText(message);
         if (isStopCommand(message)) {
             setStatus("Toque no orbe para falar");
@@ -597,8 +666,13 @@ public class JarvisPanelActivity extends Activity {
                         JarvisTokenStore.clear(this);
                         token = null;
                         showLogin("Sua conexão expirou. Gere um código novo e cole aqui.");
+                    } else if (e.status == 429) {
+                        setStatus("Muitas mensagens seguidas. "
+                                + "Espere um pouquinho e toque no orbe.");
+                        orb.setState(JarvisOrbView.STATE_IDLE);
                     } else {
-                        setStatus("Tive um probleminha para responder. Toque no orbe.");
+                        setStatus("O servidor não respondeu agora. "
+                                + "Toque no orbe para tentar de novo.");
                         orb.setState(JarvisOrbView.STATE_IDLE);
                     }
                 });
