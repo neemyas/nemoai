@@ -100,7 +100,7 @@ public class JarvisPanelActivity extends Activity {
     // (reaberta na hora, com o reconhecedor reaproveitado após o
     // cancel) deu NO_MATCH/TIMEOUT e virou estado final.
     private boolean continuous;
-    private int listenGeneration;
+    private boolean sessionActive;
     private ComponentName chosenRecognizer;
     private String lastReplyNormalized = "";
     private long speechEndedAt;
@@ -402,9 +402,7 @@ public class JarvisPanelActivity extends Activity {
     }
 
     private SpeechRecognizer createRecognizer() {
-        // Instância NOVA a cada ciclo de escuta (reaproveitar após
-        // cancel() fazia o ciclo seguinte falhar no Poco), sempre no
-        // mesmo serviço que já funcionou.
+        // Criada uma vez e reaproveitada (ver startListening).
         List<ComponentName> candidates = recognizerCandidates();
         if (chosenRecognizer != null) {
             candidates.remove(chosenRecognizer);
@@ -431,7 +429,7 @@ public class JarvisPanelActivity extends Activity {
     }
 
     private void destroyRecognizer() {
-        listenGeneration++;
+        sessionActive = false;
         if (recognizer != null) {
             try { recognizer.cancel(); } catch (Exception ignored) {}
             try { recognizer.destroy(); } catch (Exception ignored) {}
@@ -447,17 +445,14 @@ public class JarvisPanelActivity extends Activity {
     }
 
     private void startListening() {
-        startListening(false);
-    }
-
-    /**
-     * @param stopWatcher true durante a fala do Jarvis: só escuta o
-     * comando "parar" (barge-in); qualquer outra transcrição,
-     * incluindo o eco da própria voz, é ignorada.
-     */
-    private void startListening(boolean stopWatcher) {
-        if (closed || listening || thinking) return;
-        if (speaking && !stopWatcher) return;
+        // Um único reconhecedor, reaproveitado entre os ciclos
+        // (ciclo que já funcionou no Poco na 341ea8f). Destruir e
+        // recriar a cada ciclo/retry fazia o serviço do Google
+        // responder BUSY/CLIENT em loop: status "Ouvindo..." sem
+        // nunca transcrever (print de 2026-12-31 11:56). Sem vigia
+        // do "parar" durante a fala: ele competia pelo microfone;
+        // durante a fala, toque no orbe interrompe/encerra.
+        if (closed || sessionActive || thinking || speaking) return;
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             startFlow();
@@ -469,17 +464,16 @@ public class JarvisPanelActivity extends Activity {
             orb.setState(JarvisOrbView.STATE_IDLE);
             return;
         }
-        destroyRecognizer();
-        recognizer = createRecognizer();
         if (recognizer == null) {
-            triedRecognizers.clear();
-            setStatus("Ouvindo...");
-            scheduleRelisten(1500);
-            return;
+            recognizer = createRecognizer();
+            if (recognizer == null) {
+                triedRecognizers.clear();
+                setStatus("Ouvindo...");
+                scheduleRelisten(2000);
+                return;
+            }
+            recognizer.setRecognitionListener(recognitionListener());
         }
-        final int generation = ++listenGeneration;
-        recognizer.setRecognitionListener(
-                recognitionListener(generation, stopWatcher));
         Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
@@ -499,23 +493,19 @@ public class JarvisPanelActivity extends Activity {
                 RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
                 0);
         try {
-            if (!stopWatcher) {
-                lastPartial = "";
-                phraseSubmitted = false;
-                main.removeCallbacks(partialWatchdog);
-            }
+            lastPartial = "";
+            phraseSubmitted = false;
+            main.removeCallbacks(partialWatchdog);
             recognizer.startListening(intent);
+            sessionActive = true;
             listening = true;
-            if (!stopWatcher) {
-                micSettingsButton.setVisibility(View.GONE);
-                setStatus("Ouvindo...");
-                orb.setState(JarvisOrbView.STATE_LISTENING);
-            }
+            micSettingsButton.setVisibility(View.GONE);
+            setStatus("Ouvindo...");
+            orb.setState(JarvisOrbView.STATE_LISTENING);
         } catch (Exception e) {
+            sessionActive = false;
             listening = false;
-            if (!stopWatcher) {
-                retryWithNextRecognizer("Não consegui começar a ouvir.");
-            }
+            retryWithNextRecognizer("Não consegui começar a ouvir.");
         }
     }
 
@@ -542,26 +532,20 @@ public class JarvisPanelActivity extends Activity {
         scheduleRelisten(hasNext ? 450 : 1500);
     }
 
-    private RecognitionListener recognitionListener(
-            final int generation, final boolean stopWatcher) {
+    private RecognitionListener recognitionListener() {
         return new RecognitionListener() {
-            private boolean stale() {
-                return generation != listenGeneration || closed;
-            }
             @Override public void onReadyForSpeech(Bundle params) {
-                if (stale()) return;
+                if (closed) return;
                 listening = true;
                 busyRetries = 0;
-                if (!stopWatcher) {
-                    setStatus("Ouvindo...");
-                    orb.setState(JarvisOrbView.STATE_LISTENING);
-                }
+                setStatus("Ouvindo...");
+                orb.setState(JarvisOrbView.STATE_LISTENING);
             }
             @Override public void onBeginningOfSpeech() {}
             @Override public void onRmsChanged(float rmsdB) {}
             @Override public void onBufferReceived(byte[] buffer) {}
             @Override public void onEndOfSpeech() {
-                if (stale() || stopWatcher) return;
+                if (closed) return;
                 listening = false;
                 // Fala acabou: se o resultado final não vier logo,
                 // a parcial estável é enviada pelo watchdog.
@@ -572,22 +556,9 @@ public class JarvisPanelActivity extends Activity {
                 }
             }
             @Override public void onError(int error) {
-                if (stale()) return;
+                sessionActive = false;
                 listening = false;
-                if (stopWatcher) {
-                    // Vigia do "parar" durante a fala: erro não
-                    // interrompe a resposta; tenta vigiar de novo
-                    // uma vez se ela ainda estiver falando.
-                    if (speaking && continuous) {
-                        main.postDelayed(() -> {
-                            if (speaking && continuous && !closed) {
-                                startListening(true);
-                            }
-                        }, 600);
-                    }
-                    return;
-                }
-                if (speaking || thinking) return;
+                if (closed || speaking || thinking) return;
                 // Já tinha frase transcrita: usa ela em vez de
                 // descartar (NO_MATCH/SPEECH_TIMEOUT com parcial).
                 if (!phraseSubmitted && lastPartial != null
@@ -599,13 +570,25 @@ public class JarvisPanelActivity extends Activity {
                     case SpeechRecognizer.ERROR_NO_MATCH:
                     case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
                     case SpeechRecognizer.ERROR_AUDIO:
-                    case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
-                        // Silêncio/microfone ocupado NÃO encerra a
-                        // conversa contínua: espera um pouco e volta
-                        // a ouvir sozinho, bolinha pulsando.
+                        // Silêncio NÃO encerra a conversa contínua:
+                        // espera e reabre a escuta na MESMA instância.
                         setStatus("Ouvindo...");
                         orb.setState(JarvisOrbView.STATE_LISTENING);
-                        scheduleRelisten(700);
+                        scheduleRelisten(900);
+                        break;
+                    case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
+                        // Ocupado: espera de verdade (backoff) na mesma
+                        // instância; só recria depois de insistir.
+                        setStatus("Ouvindo...");
+                        orb.setState(JarvisOrbView.STATE_LISTENING);
+                        if (busyRetries < 4) {
+                            busyRetries++;
+                            scheduleRelisten(900L * busyRetries);
+                        } else {
+                            busyRetries = 0;
+                            retryWithNextRecognizer(
+                                    "O serviço de voz está ocupado.");
+                        }
                         break;
                     case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
                         continuous = false;
@@ -635,17 +618,14 @@ public class JarvisPanelActivity extends Activity {
                 }
             }
             @Override public void onResults(Bundle results) {
-                if (stale()) return;
+                sessionActive = false;
                 listening = false;
+                if (closed) return;
                 busyRetries = 0;
                 ArrayList<String> heard = results.getStringArrayList(
                         SpeechRecognizer.RESULTS_RECOGNITION);
                 String text = (heard == null || heard.isEmpty())
                         ? "" : heard.get(0).trim();
-                if (stopWatcher) {
-                    if (isStopCommand(text)) closePanel();
-                    return;
-                }
                 if (phraseSubmitted) return;
                 if (text.isEmpty()) text = lastPartial.trim();
                 if (text.isEmpty()) {
@@ -658,21 +638,12 @@ public class JarvisPanelActivity extends Activity {
                 submitHeard(text);
             }
             @Override public void onPartialResults(Bundle partial) {
-                if (stale()) return;
+                if (closed || thinking || speaking) return;
                 ArrayList<String> heard = partial.getStringArrayList(
                         SpeechRecognizer.RESULTS_RECOGNITION);
                 if (heard == null || heard.isEmpty()) return;
                 String text = heard.get(0).trim();
                 if (text.isEmpty()) return;
-                if (stopWatcher) {
-                    // Só o comando isolado interrompe a fala; o eco
-                    // da própria voz do Jarvis é ignorado.
-                    if (isStopCommand(text)
-                            && !isEchoOfLastReply(text)) {
-                        closePanel();
-                    }
-                    return;
-                }
                 if (!text.equals(lastPartial)) {
                     lastPartial = text;
                     setUserText(text);
@@ -690,7 +661,11 @@ public class JarvisPanelActivity extends Activity {
     private void stopListening() {
         main.removeCallbacks(partialWatchdog);
         main.removeCallbacks(relisten);
-        destroyRecognizer();
+        sessionActive = false;
+        listening = false;
+        if (recognizer != null) {
+            try { recognizer.cancel(); } catch (Exception ignored) {}
+        }
     }
 
     /**
@@ -706,15 +681,14 @@ public class JarvisPanelActivity extends Activity {
             // continua ouvindo, sem mandar como mensagem dele.
             lastPartial = "";
             setUserText("");
+            stopListening();
             setStatus("Ouvindo...");
             orb.setState(JarvisOrbView.STATE_LISTENING);
-            scheduleRelisten(500);
+            scheduleRelisten(600);
             return;
         }
         phraseSubmitted = true;
-        main.removeCallbacks(partialWatchdog);
-        main.removeCallbacks(relisten);
-        destroyRecognizer();
+        stopListening();
         lastPartial = "";
         askJarvis(message.trim());
     }
@@ -875,8 +849,6 @@ public class JarvisPanelActivity extends Activity {
             });
             player.prepare();
             player.start();
-            // Vigia do "parar": ele pode interromper a fala falando.
-            startListening(true);
         } catch (Exception e) {
             speakWithDeviceVoice(spokenFallback);
         }
@@ -934,14 +906,12 @@ public class JarvisPanelActivity extends Activity {
             }
         });
         deviceTts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis-painel");
-        startListening(true);
     }
 
     private void onSpeechDone() {
         if (!speaking) return;
         speaking = false;
         speechEndedAt = System.currentTimeMillis();
-        destroyRecognizer();
         if (closed) return;
         // Conversa contínua: terminou de falar, espera o microfone
         // liberar/eco morrer e volta a ouvir sozinho, pulsando.
@@ -952,7 +922,6 @@ public class JarvisPanelActivity extends Activity {
 
     private void stopSpeaking() {
         speaking = false;
-        destroyRecognizer();
         stopPlayer();
         if (deviceTts != null) {
             try { deviceTts.stop(); } catch (Exception ignored) {}
@@ -1076,6 +1045,7 @@ public class JarvisPanelActivity extends Activity {
         closed = true;
         continuous = false;
         stopListening();
+        destroyRecognizer();
         stopSpeaking();
         sheet.animate().translationY(dp(80)).alpha(0f)
                 .setDuration(200)
