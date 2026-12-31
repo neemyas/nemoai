@@ -1,12 +1,25 @@
 // src/app/api/tts/route.ts
-// Voz estilo Jarvis (masculina grave, português do Brasil) via ElevenLabs.
-// A chave fica só no servidor (variável ELEVENLABS_API_KEY na Vercel),
-// nunca no navegador. Sem a chave, responde 503 e o app usa a voz
-// brasileira do aparelho como reserva (nunca voz de Portugal).
+// Voz estilo Jarvis (masculina grave, português do Brasil).
+//
+// Principal: Microsoft Edge TTS (vozes neurais do "Ler em voz alta"
+// do Edge), GRATUITO, sem chave e sem cota mensal que acaba — a
+// ElevenLabs gratuita (~10 mil caracteres/mês) acabou em 2026-12-31
+// e a voz caía para a do aparelho. Reserva: ElevenLabs (Brian), se
+// a chave existir e houver crédito. Último recurso: voz brasileira
+// do aparelho, sempre com o motivo visível (nunca voz de Portugal).
+// Limite honesto: o Edge TTS é um serviço gratuito não oficial da
+// Microsoft e pode mudar/cair um dia — por isso a cadeia de reserva.
 import { NextRequest, NextResponse } from 'next/server';
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 import { getVerifiedUser } from '@/lib/auth-server';
 
 export const maxDuration = 30;
+
+// Antonio: voz neural masculina pt-BR do Edge, grave e natural.
+// Pitch um pouco mais baixo aproxima do clima Jarvis.
+const EDGE_VOICE = 'pt-BR-AntonioNeural';
+const EDGE_VOICE_NAME = 'Antonio';
 
 // Brian: voz padrão (premade/default) masculina grave americana,
 // liberada no plano gratuito da ElevenLabs via API. Na ElevenLabs o
@@ -164,17 +177,103 @@ function friendlyReason(status: number, raw: string): string {
   return 'falha temporária no serviço de voz';
 }
 
-export async function POST(req: NextRequest) {
-  const apiKey = process.env.ELEVENLABS_API_KEY?.trim();
-  if (!apiKey) {
-    return NextResponse.json(
-      {
-        error: 'ELEVENLABS_API_KEY não configurada.',
-        reason: 'a chave da voz não foi encontrada no servidor',
-      },
-      { status: 503 }
+function escapeXml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+// Voz gratuita principal (Edge TTS). Devolve o MP3 completo ou
+// lança erro; quem chama decide a reserva.
+async function synthesizeEdge(text: string): Promise<Buffer> {
+  // Na Vercel não há proxy; a variável só existe em ambientes de
+  // teste/rede corporativa, onde o WebSocket precisa dela.
+  const proxy = process.env.HTTPS_PROXY || process.env.https_proxy;
+  const tts = new MsEdgeTTS({
+    agent: proxy ? new HttpsProxyAgent(proxy) : undefined,
+    connectionTimeoutMs: 10_000,
+    synthesisTimeoutMs: 25_000,
+  });
+  await tts.setMetadata(
+    EDGE_VOICE,
+    OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3
+  );
+  const { audioStream } = tts.toStream(escapeXml(text), {
+    pitch: '-8Hz',
+    rate: '-2%',
+  });
+  const chunks: Buffer[] = [];
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error('Edge TTS demorou demais')),
+      25_000
     );
+    audioStream.on('data', (d: Buffer) => chunks.push(d));
+    audioStream.on('error', (e: Error) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    audioStream.on('close', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+  const audio = Buffer.concat(chunks);
+  // MP3 válido: tamanho plausível e cabeçalho de frame/ID3.
+  const head = audio.subarray(0, 3).toString('latin1');
+  const isMp3 =
+    head === 'ID3' || (audio[0] === 0xff && (audio[1] & 0xe0) === 0xe0);
+  if (audio.length < 1000 || !isMp3) {
+    throw new Error('Edge TTS devolveu áudio inválido');
   }
+  return audio;
+}
+
+// Reserva paga/grátis limitada: ElevenLabs (Brian). Só é chamada se
+// o Edge falhar e a chave existir; sem crédito, devolve o motivo.
+async function synthesizeElevenLabs(
+  text: string,
+  apiKey: string
+): Promise<Response> {
+  const resp = await fetch(
+    `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(VOICE_ID)}/stream?output_format=mp3_44100_128`,
+    {
+      method: 'POST',
+      headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(20_000),
+      body: JSON.stringify({
+        text,
+        model_id: MODEL_ID,
+        language_code: 'pt',
+        voice_settings: {
+          stability: 0.5,
+          similarity_boost: 0.5,
+          style: 0,
+          use_speaker_boost: true,
+        },
+      }),
+    }
+  );
+  if (!resp.ok || !resp.body) {
+    const raw = (await resp.text().catch(() => '')).slice(0, 500);
+    console.error('[tts] ElevenLabs', resp.status, raw.slice(0, 300));
+    throw new Error(friendlyReason(resp.status, raw));
+  }
+  return new Response(resp.body, {
+    headers: {
+      'Content-Type': 'audio/mpeg',
+      'Cache-Control': 'no-store',
+      'X-Voice-Name': VOICE_NAME,
+      'X-Voice-Engine': 'ElevenLabs',
+      'X-Voice-Model': MODEL_ID,
+    },
+  });
+}
+
+export async function POST(req: NextRequest) {
   if (!(await getVerifiedUser(req))) {
     return NextResponse.json(
       { error: 'Faça login com Google.', reason: 'login necessário' },
@@ -193,58 +292,48 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  // 1) Edge TTS gratuito, sem cota mensal.
   try {
-    const resp = await fetch(
-      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(VOICE_ID)}/stream?output_format=mp3_44100_128`,
-      {
-        method: 'POST',
-        headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(20_000),
-        body: JSON.stringify({
-          text,
-          model_id: MODEL_ID,
-          language_code: 'pt',
-          // similarity_boost mais baixo deixa o modelo adaptar a
-          // pronúncia ao português brasileiro em vez de forçar o
-          // sotaque original da voz.
-          voice_settings: {
-            stability: 0.5,
-            similarity_boost: 0.5,
-            style: 0,
-            use_speaker_boost: true,
-          },
-        }),
-      }
-    );
-    if (!resp.ok || !resp.body) {
-      const raw = (await resp.text().catch(() => '')).slice(0, 500);
-      console.error('[tts]', resp.status, raw.slice(0, 300));
-      return NextResponse.json(
-        {
-          error: `ElevenLabs HTTP ${resp.status}`,
-          reason: friendlyReason(resp.status, raw),
-        },
-        { status: 502 }
-      );
-    }
-    return new Response(resp.body, {
+    const audio = await synthesizeEdge(text);
+    return new Response(new Uint8Array(audio), {
       headers: {
         'Content-Type': 'audio/mpeg',
         'Cache-Control': 'no-store',
-        // Selo de diagnóstico: o front mostra qual voz falou.
-        'X-Voice-Name': VOICE_NAME,
-        'X-Voice-Engine': 'ElevenLabs',
-        'X-Voice-Model': MODEL_ID,
+        // Selo de diagnóstico: o front mostra qual voz falou, com o
+        // nome real da voz (não finge que é o Brian da ElevenLabs).
+        'X-Voice-Name': EDGE_VOICE_NAME,
+        'X-Voice-Engine': 'Microsoft Edge (grátis)',
+        'X-Voice-Model': EDGE_VOICE,
       },
     });
   } catch (e) {
-    console.error('[tts]', e);
-    return NextResponse.json(
-      {
-        error: 'Falha ao gerar a voz.',
-        reason: 'não consegui falar com o serviço de voz',
-      },
-      { status: 502 }
-    );
+    console.error('[tts] Edge TTS falhou, tentando reserva', e);
   }
+
+  // 2) Reserva ElevenLabs, se houver chave (e crédito).
+  const apiKey = process.env.ELEVENLABS_API_KEY?.trim();
+  if (apiKey) {
+    try {
+      return await synthesizeElevenLabs(text, apiKey);
+    } catch (e) {
+      const reason =
+        e instanceof Error && e.message
+          ? e.message
+          : 'falha temporária no serviço de voz';
+      return NextResponse.json(
+        { error: 'Falha ao gerar a voz.', reason },
+        { status: 502 }
+      );
+    }
+  }
+
+  // 3) Sem reserva configurada: o app usa a voz brasileira do
+  // aparelho, com este motivo visível na tela/pílula.
+  return NextResponse.json(
+    {
+      error: 'Falha ao gerar a voz.',
+      reason: 'a voz gratuita não respondeu agora',
+    },
+    { status: 502 }
+  );
 }
