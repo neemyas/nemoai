@@ -823,17 +823,33 @@ public class JarvisPanelActivity extends Activity {
                         speaking = false;
                         showLogin("Sua conexão expirou. Gere um código novo e cole aqui.");
                     } else {
-                        speakWithDeviceVoice(spoken);
+                        String reason = e.getMessage();
+                        speakWithDeviceVoice(spoken,
+                                reason == null || reason.isEmpty()
+                                        ? "o servidor de voz falhou"
+                                        : reason);
                     }
                 });
             } catch (Exception e) {
-                main.post(() -> speakWithDeviceVoice(spoken));
+                main.post(() -> speakWithDeviceVoice(spoken,
+                        "não consegui falar com o servidor de voz"));
             }
         });
     }
 
     private void playMp3(byte[] mp3, String spokenFallback) {
         if (closed) return;
+        // Confere se é MP3 de verdade (ID3 ou quadro MPEG) antes de
+        // tocar; erro aqui caía na voz do aparelho em silêncio.
+        boolean looksMp3 = mp3.length > 3
+                && ((mp3[0] == 'I' && mp3[1] == 'D' && mp3[2] == '3')
+                        || ((mp3[0] & 0xFF) == 0xFF
+                                && (mp3[1] & 0xE0) == 0xE0));
+        if (!looksMp3) {
+            speakWithDeviceVoice(spokenFallback,
+                    "o áudio da voz Jarvis veio inválido");
+            return;
+        }
         try {
             File file = new File(getCacheDir(), "jarvis-painel.mp3");
             try (FileOutputStream out = new FileOutputStream(file)) {
@@ -841,22 +857,40 @@ public class JarvisPanelActivity extends Activity {
             }
             stopPlayer();
             player = new MediaPlayer();
+            player.setAudioAttributes(new android.media.AudioAttributes
+                    .Builder()
+                    .setUsage(android.media.AudioAttributes
+                            .USAGE_ASSISTANT)
+                    .setContentType(android.media.AudioAttributes
+                            .CONTENT_TYPE_SPEECH)
+                    .build());
             player.setDataSource(file.getAbsolutePath());
+            player.setOnPreparedListener(mp -> {
+                if (closed) return;
+                setStatus("Falando... (voz Jarvis)");
+                mp.start();
+            });
             player.setOnCompletionListener(mp -> onSpeechDone());
             player.setOnErrorListener((mp, what, extra) -> {
-                speakWithDeviceVoice(spokenFallback);
+                speakWithDeviceVoice(spokenFallback,
+                        "não consegui tocar o áudio da voz Jarvis");
                 return true;
             });
-            player.prepare();
-            player.start();
+            player.prepareAsync();
         } catch (Exception e) {
-            speakWithDeviceVoice(spokenFallback);
+            speakWithDeviceVoice(spokenFallback,
+                    "não consegui tocar o áudio da voz Jarvis");
         }
     }
 
-    /** Reserva: voz do aparelho, só pt-BR (nunca português de Portugal). */
-    private void speakWithDeviceVoice(String text) {
+    /**
+     * Reserva: voz do aparelho, só pt-BR (nunca português de
+     * Portugal). O motivo aparece na pílula, igual ao selo do site:
+     * nunca trocar de voz em silêncio.
+     */
+    private void speakWithDeviceVoice(String text, String reason) {
         if (closed) return;
+        setStatus("Voz do aparelho — " + reason);
         if (deviceTts == null) {
             deviceTts = new TextToSpeech(this, status -> {
                 if (status == TextToSpeech.SUCCESS && pickBrazilianVoice()) {

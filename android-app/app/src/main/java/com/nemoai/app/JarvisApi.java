@@ -80,6 +80,29 @@ final class JarvisApi {
 
     /** Áudio MP3 da voz Jarvis (/api/tts). */
     static byte[] tts(String token, String text) throws Exception {
+        // Uma nova tentativa só para falha temporária (429/502/503);
+        // crédito acabado ou login recusado não adianta repetir.
+        ApiException last = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                return ttsOnce(token, text);
+            } catch (ApiException e) {
+                last = e;
+                boolean temporary = e.status == 429 || e.status == 502
+                        || e.status == 503;
+                String reason = e.getMessage() == null ? "" : e.getMessage();
+                if (!temporary || reason.contains("créditos")
+                        || attempt == 1) {
+                    throw e;
+                }
+                Thread.sleep(1200);
+            }
+        }
+        throw last;
+    }
+
+    private static byte[] ttsOnce(String token, String text)
+            throws Exception {
         JSONObject body = new JSONObject();
         body.put("text", text);
         HttpURLConnection conn = open("/api/tts", token);
@@ -92,15 +115,38 @@ final class JarvisApi {
         int code = conn.getResponseCode();
         if (code == 401) throw new ApiException(401, "login");
         if (code < 200 || code >= 300) {
+            // O servidor manda o motivo em português ("reason"):
+            // créditos acabaram, chave recusada etc. Não descartar,
+            // senão o painel troca de voz em silêncio.
+            String reason = "";
+            try {
+                JSONObject data = new JSONObject(
+                        readAll(conn.getErrorStream()));
+                reason = data.optString("reason", "").trim();
+            } catch (Exception ignored) {
+            }
+            if (reason.isEmpty()) {
+                reason = "o servidor de voz respondeu " + code;
+            }
+            throw new ApiException(code, reason);
+        }
+        String type = conn.getContentType();
+        if (type == null || !type.toLowerCase().contains("audio")) {
             drain(conn);
-            throw new ApiException(code, "tts " + code);
+            throw new ApiException(code,
+                    "o servidor de voz não devolveu áudio");
         }
         try (InputStream in = conn.getInputStream()) {
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
             byte[] chunk = new byte[8192];
             int n;
             while ((n = in.read(chunk)) > 0) buffer.write(chunk, 0, n);
-            return buffer.toByteArray();
+            byte[] mp3 = buffer.toByteArray();
+            if (mp3.length < 1024) {
+                throw new ApiException(code,
+                        "o áudio da voz Jarvis veio vazio");
+            }
+            return mp3;
         }
     }
 
