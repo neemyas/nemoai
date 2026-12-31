@@ -8,9 +8,9 @@
         android:shortcutLongLabel="@string/shortcut_jarvis_long">
         <intent
             android:action="android.intent.action.VIEW"
-            android:data="https://nemoai-two.vercel.app/?app=1&amp;voz=1"
+            android:data="https://nemoai-two.vercel.app/?app=1&amp;voz=1&amp;overlay=1"
             android:targetPackage="com.nemoai.app"
-            android:targetClass="com.google.androidbrowserhelper.trusted.LauncherActivity" />
+            android:targetClass="com.nemoai.app.JarvisAssistActivity" />
         <categories android:name="android.shortcut.conversation" />
     </shortcut>
 </shortcuts>

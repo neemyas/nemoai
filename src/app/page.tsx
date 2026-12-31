@@ -1771,6 +1771,9 @@ export default function NemoAIPage() {
   const [isAppMode, setIsAppMode] = useState(false);
   // Atalho "Falar com o Jarvis" (?voz=1): abre já na conversa por voz.
   const [pendingVoiceStart, setPendingVoiceStart] = useState(false);
+  // Painel flutuante do assistente (?overlay=1): só orbe/status/texto,
+  // por cima da tela inicial, sem abrir o aplicativo inteiro.
+  const [isOverlay, setIsOverlay] = useState(false);
   useEffect(() => {
     if (detectAppMode()) {
       setIsAppMode(true);
@@ -1779,7 +1782,13 @@ export default function NemoAIPage() {
     }
     try {
       const params = new URLSearchParams(window.location.search);
-      if (params.get('voz') === '1') {
+      if (params.get('overlay') === '1') {
+        setIsOverlay(true);
+        setIsAppMode(true);
+        setAdultConfirmOpen(false);
+        setMode((m) => (m === '+18' ? 'Padrão' : m));
+      }
+      if (params.get('voz') === '1' || params.get('overlay') === '1') {
         window.sessionStorage.setItem('nemoai_voz_pendente', '1');
         setPendingVoiceStart(true);
       } else if (
@@ -3866,6 +3875,118 @@ export default function NemoAIPage() {
               : 'Já tem conta? Fazer login'}
           </button>
         </form>
+      </main>
+    );
+  }
+
+  if (isOverlay) {
+    const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
+    const lastAssistantMsg = [...messages]
+      .reverse()
+      .find((m) => m.role === 'assistant');
+    const overlayStatus = loading
+      ? 'Pensando...'
+      : speakingIndex !== null
+        ? 'Falando...'
+        : listeningContinuous || continuousVoice
+          ? 'Ouvindo... pode falar'
+          : 'Toque no orbe para falar';
+    const orbActive =
+      listeningContinuous || loading || speakingIndex !== null;
+    const handleOrbTap = () => {
+      if (speakingIndex !== null) {
+        // Interrompe a fala e volta a ouvir na hora.
+        stopSpeech();
+        if (!continuousVoiceRef.current) {
+          setContinuousVoice(true);
+          continuousVoiceRef.current = true;
+          setAutoVoice(true);
+        }
+        restartTimerRef.current = setTimeout(() => {
+          startContinuousRef.current?.();
+        }, 300);
+        return;
+      }
+      handleToggleContinuousVoice();
+    };
+    const handleOverlayClose = () => {
+      if (continuousVoiceRef.current) {
+        setContinuousVoice(false);
+        continuousVoiceRef.current = false;
+      }
+      stopContinuousRecognition();
+      stopSpeech();
+      try {
+        window.close();
+      } catch {}
+    };
+    return (
+      <main className="min-h-dvh w-full bg-zinc-950 text-zinc-100 flex flex-col items-center px-5 pt-6 pb-8 overflow-y-auto">
+        <div className="w-full max-w-md flex items-center justify-between">
+          <span className="text-xs font-semibold tracking-wide text-sky-300">
+            JARVIS
+          </span>
+          <button
+            type="button"
+            onClick={handleOverlayClose}
+            aria-label="Encerrar conversa por voz"
+            className="flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200"
+          >
+            <X className="w-3.5 h-3.5" /> Encerrar
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleOrbTap}
+          aria-label="Orbe do Jarvis: toque para falar ou interromper"
+          className="relative mt-8 mb-5 flex items-center justify-center shrink-0"
+          style={{ width: 168, height: 168 }}
+        >
+          {orbActive && (
+            <>
+              <span className="absolute inset-0 rounded-full bg-sky-500/25 animate-ping" />
+              <span
+                className="absolute rounded-full bg-sky-400/20 animate-pulse"
+                style={{ inset: 14 }}
+              />
+            </>
+          )}
+          <span
+            className={`relative rounded-full bg-gradient-to-br from-sky-300 via-sky-500 to-blue-700 shadow-[0_0_60px_rgba(56,189,248,0.65)] ${
+              orbActive ? 'animate-pulse' : ''
+            }`}
+            style={{ width: 112, height: 112 }}
+          />
+        </button>
+
+        <p className="text-base font-medium text-sky-200" aria-live="polite">
+          {overlayStatus}
+        </p>
+
+        {voiceNotice && (
+          <p className="mt-3 max-w-md text-center text-xs text-amber-300">
+            {voiceNotice}
+          </p>
+        )}
+
+        {lastUserMsg && (
+          <p className="mt-5 w-full max-w-md text-center text-sm text-zinc-400">
+            {lastUserMsg.content.replace(/^🎤\s*/, '')}
+          </p>
+        )}
+        {lastAssistantMsg && (
+          <p className="mt-2 w-full max-w-md text-center text-[15px] leading-relaxed text-zinc-100">
+            {lastAssistantMsg.content
+              .replace(/[*_`#>]/g, '')
+              .slice(0, 600)}
+          </p>
+        )}
+
+        <p className="mt-auto pt-6 text-[11px] text-zinc-500 text-center">
+          Toque no orbe para interromper ou voltar a ouvir. Para fechar o
+          painel, deslize para baixo ou toque no X da barra acima.
+        </p>
       </main>
     );
   }

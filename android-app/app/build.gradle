@@ -44,4 +44,6 @@ android {
 
 dependencies {
     implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.6.2'
+    // Painel flutuante do assistente (partial Custom Tab)
+    implementation 'androidx.browser:browser:1.8.0'
 }

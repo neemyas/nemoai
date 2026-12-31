@@ -6,8 +6,8 @@ import android.os.Bundle;
 
 /**
  * Activity trampolim do assistente digital (ACTION_ASSIST e sessão do
- * VoiceInteractionService). Só repassa para a tela principal (TWA) já
- * no modo voz e sai da frente: sem interface própria, fora dos
+ * VoiceInteractionService). Lança o painel flutuante do Jarvis
+ * (folha parcial sobre a tela atual, sem abrir o app) e sai da frente: sem interface própria, fora dos
  * recentes e sem histórico.
  */
 public class JarvisAssistActivity extends Activity {
@@ -27,7 +27,7 @@ public class JarvisAssistActivity extends Activity {
 
     private void openAndFinish() {
         try {
-            JarvisVoice.openVoiceMode(this);
+            JarvisVoice.openPanel(this);
         } catch (Exception ignored) {
         }
         finish();
