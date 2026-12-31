@@ -78,12 +78,19 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <!-- Assistente digital: segurar botão power/gesto abre no modo voz -->
+        <!-- Assistente digital: segurar botão power/gesto abre no modo voz.
+             Trampolim translúcido, fora dos recentes e sem histórico,
+             para não deixar janela fantasma nem travar o sistema. -->
         <activity
             android:name=".JarvisAssistActivity"
             android:exported="true"
             android:label="@string/shortcut_jarvis_short"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true">
             <intent-filter>
                 <action android:name="android.intent.action.ASSIST" />
                 <category android:name="android.intent.category.DEFAULT" />

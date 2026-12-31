@@ -15,7 +15,8 @@ final class JarvisVoice {
 
     private JarvisVoice() {}
 
-    static void openVoiceMode(Context context) {
+    /** Intent que abre a tela principal (TWA) já no modo voz. */
+    static Intent buildVoiceIntent(Context context) {
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(VOICE_URL));
         intent.setClassName(
                 context.getPackageName(),
@@ -24,6 +25,20 @@ final class JarvisVoice {
                 Intent.FLAG_ACTIVITY_NEW_TASK
                         | Intent.FLAG_ACTIVITY_CLEAR_TOP
                         | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        context.startActivity(intent);
+        return intent;
+    }
+
+    /** Intent da activity trampolim usada pelo assistente digital. */
+    static Intent buildAssistIntent(Context context) {
+        Intent intent = new Intent(context, JarvisAssistActivity.class);
+        intent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        return intent;
+    }
+
+    static void openVoiceMode(Context context) {
+        context.startActivity(buildVoiceIntent(context));
     }
 }
