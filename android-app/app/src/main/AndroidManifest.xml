@@ -97,6 +97,20 @@
             </intent-filter>
         </activity>
 
+
+        <!-- Painel flutuante NATIVO do Jarvis (folha inferior estilo
+             Gemini sobre a tela atual, sem abrir o app/navegador). -->
+        <activity
+            android:name=".JarvisPanelActivity"
+            android:exported="true"
+            android:label="@string/shortcut_jarvis_short"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".JarvisAssistantService"
             android:exported="true"

@@ -1775,6 +1775,10 @@ export default function NemoAIPage() {
   // Painel flutuante do assistente (?overlay=1): só orbe/status/texto,
   // por cima da tela inicial, sem abrir o aplicativo inteiro.
   const [isOverlay, setIsOverlay] = useState(false);
+  // Tela de gerar o código do painel flutuante nativo (?painel=1).
+  const [isPainel, setIsPainel] = useState(false);
+  const [panelCode, setPanelCode] = useState('');
+  const [panelCodeMsg, setPanelCodeMsg] = useState('');
   useEffect(() => {
     if (detectAppMode()) {
       setIsAppMode(true);
@@ -1783,6 +1787,10 @@ export default function NemoAIPage() {
     }
     try {
       const params = new URLSearchParams(window.location.search);
+      if (params.get('painel') === '1') {
+        setIsPainel(true);
+        setIsAppMode(true);
+      }
       if (params.get('overlay') === '1') {
         setIsOverlay(true);
         setIsAppMode(true);
@@ -3881,6 +3889,85 @@ export default function NemoAIPage() {
               : 'Já tem conta? Fazer login'}
           </button>
         </form>
+      </main>
+    );
+  }
+
+
+  if (isPainel) {
+    const gerarCodigoPainel = async () => {
+      setPanelCodeMsg('Gerando...');
+      try {
+        const sbAuth = getSupabaseBrowserClient();
+        const { data: sessionData } = sbAuth
+          ? await sbAuth.auth.getSession()
+          : { data: null };
+        const accessToken = sessionData?.session?.access_token;
+        const res = await fetch('/api/painel-token', {
+          method: 'POST',
+          headers: accessToken
+            ? { Authorization: `Bearer ${accessToken}` }
+            : {},
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.token) {
+          setPanelCodeMsg('Não consegui gerar. Confira se está logado e tente de novo.');
+          return;
+        }
+        setPanelCode(String(data.token));
+        setPanelCodeMsg('Código gerado! Copie e cole no painel do Jarvis.');
+      } catch {
+        setPanelCodeMsg('Não consegui gerar agora. Tente de novo.');
+      }
+    };
+    return (
+      <main className="min-h-dvh w-full bg-zinc-950 text-zinc-100 flex flex-col items-center px-5 pt-10 pb-8">
+        <div className="w-full max-w-md rounded-3xl border border-zinc-800 bg-zinc-900 p-6">
+          <p className="text-xs font-semibold tracking-wide text-sky-300">JARVIS</p>
+          <h1 className="mt-2 text-xl font-semibold">Conectar o painel flutuante</h1>
+          <p className="mt-2 text-sm leading-relaxed text-zinc-300">
+            Gere o código, copie e cole no painel que aparece ao segurar o
+            botão Liga/Desliga. É só uma vez — depois ele lembra de você.
+          </p>
+          <button
+            type="button"
+            onClick={gerarCodigoPainel}
+            className="mt-5 w-full rounded-full bg-sky-600 px-4 py-3 text-sm font-semibold text-white"
+          >
+            Gerar código de conexão
+          </button>
+          {panelCode && (
+            <>
+              <textarea
+                readOnly
+                value={panelCode}
+                rows={4}
+                className="mt-4 w-full rounded-2xl border border-zinc-700 bg-zinc-950 p-3 text-[11px] leading-relaxed text-zinc-200"
+                onFocus={(e) => e.currentTarget.select()}
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(panelCode);
+                    setPanelCodeMsg('Copiado! Agora segure o botão Liga/Desliga e cole no painel.');
+                  } catch {
+                    setPanelCodeMsg('Toque no código, selecione tudo e copie.');
+                  }
+                }}
+                className="mt-3 w-full rounded-full border border-sky-500 px-4 py-3 text-sm font-semibold text-sky-300"
+              >
+                Copiar código
+              </button>
+            </>
+          )}
+          {panelCodeMsg && (
+            <p className="mt-3 text-center text-xs text-zinc-400">{panelCodeMsg}</p>
+          )}
+          <p className="mt-4 text-[11px] leading-relaxed text-zinc-500">
+            Não compartilhe esse código: ele conecta o painel à sua conta.
+          </p>
+        </div>
       </main>
     );
   }

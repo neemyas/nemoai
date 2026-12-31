@@ -1,0 +1,719 @@
+package com.nemoai.app;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.media.MediaPlayer;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Painel flutuante NATIVO do Jarvis, igual ao Gemini: folha inferior
+ * arredondada por cima da tela atual/inicial (papel de parede visível
+ * atrás), sem abrir o aplicativo, sem navegador e sem barra de URL.
+ *
+ * A Custom Tab parcial caiu para tela cheia no HyperOS (print do
+ * Neminho em 2026-12-30), por isso o painel é 100% nativo:
+ * SpeechRecognizer pt-BR + /api/chat + /api/tts (voz Jarvis), com o
+ * código de conexão gerado logado no site (?painel=1), guardado
+ * criptografado no aparelho. Nenhuma chave secreta no APK.
+ */
+public class JarvisPanelActivity extends Activity {
+    private static final int REQ_MIC = 42;
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final List<String[]> history = new ArrayList<>();
+
+    private JarvisOrbView orb;
+    private TextView statusText;
+    private TextView userText;
+    private TextView replyText;
+    private LinearLayout loginBox;
+    private EditText codeInput;
+    private View sheet;
+
+    private SpeechRecognizer recognizer;
+    private MediaPlayer player;
+    private TextToSpeech deviceTts;
+    private String token;
+    private boolean listening;
+    private boolean speaking;
+    private boolean thinking;
+    private boolean closed;
+    private float sheetDownY;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        Window window = getWindow();
+        window.setBackgroundDrawableResource(android.R.color.transparent);
+        window.setDimAmount(0.35f);
+        window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        WindowManager.LayoutParams params = window.getAttributes();
+        params.gravity = Gravity.BOTTOM;
+        params.width = WindowManager.LayoutParams.MATCH_PARENT;
+        params.height = WindowManager.LayoutParams.MATCH_PARENT;
+        window.setAttributes(params);
+        setFinishOnTouchOutside(true);
+
+        token = JarvisTokenStore.load(this);
+        setContentView(buildUi());
+        animateSheetIn();
+        startFlow();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (!listening && !speaking && !thinking) startFlow();
+    }
+
+    // ---------- Interface (folha inferior estilo Gemini) ----------
+
+    private View buildUi() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.TRANSPARENT);
+        root.setOnClickListener(v -> closePanel());
+
+        sheet = new LinearLayout(this);
+        LinearLayout box = (LinearLayout) sheet;
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(10), dp(22), dp(20));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.rgb(16, 18, 24));
+        bg.setCornerRadii(new float[]{
+                dp(28), dp(28), dp(28), dp(28), 0, 0, 0, 0});
+        box.setBackground(bg);
+        box.setOnClickListener(v -> { /* toque na folha não fecha */ });
+        box.setOnTouchListener((v, event) -> {
+            // Deslizar a folha para baixo fecha o painel.
+            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                sheetDownY = event.getRawY();
+            } else if (event.getAction() == MotionEvent.ACTION_MOVE) {
+                float dy = event.getRawY() - sheetDownY;
+                if (dy > 0) sheet.setTranslationY(dy);
+            } else if (event.getAction() == MotionEvent.ACTION_UP
+                    || event.getAction() == MotionEvent.ACTION_CANCEL) {
+                if (sheet.getTranslationY() > dp(90)) {
+                    closePanel();
+                } else {
+                    sheet.animate().translationY(0f).setDuration(160).start();
+                }
+            }
+            return false;
+        });
+
+        // Alça de arrastar.
+        View handle = new View(this);
+        GradientDrawable handleBg = new GradientDrawable();
+        handleBg.setColor(Color.rgb(82, 90, 106));
+        handleBg.setCornerRadius(dp(3));
+        handle.setBackground(handleBg);
+        LinearLayout.LayoutParams handleParams =
+                new LinearLayout.LayoutParams(dp(44), dp(5));
+        handleParams.gravity = Gravity.CENTER_HORIZONTAL;
+        handleParams.bottomMargin = dp(12);
+        box.addView(handle, handleParams);
+
+        // Cabeçalho: JARVIS + Encerrar.
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("JARVIS");
+        title.setTextColor(Color.rgb(125, 211, 252));
+        title.setTextSize(12);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setLetterSpacing(0.18f);
+        header.addView(title, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button close = pillButton("✕  Encerrar");
+        close.setOnClickListener(v -> closePanel());
+        header.addView(close);
+        box.addView(header);
+
+        // Orbe azul pulsando.
+        orb = new JarvisOrbView(this);
+        LinearLayout.LayoutParams orbParams =
+                new LinearLayout.LayoutParams(dp(168), dp(168));
+        orbParams.gravity = Gravity.CENTER_HORIZONTAL;
+        orbParams.topMargin = dp(8);
+        orb.setOnClickListener(v -> onOrbTap());
+        box.addView(orb, orbParams);
+
+        statusText = centeredText(16, Color.rgb(186, 230, 253));
+        statusText.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(statusText);
+
+        userText = centeredText(14, Color.rgb(161, 170, 184));
+        userText.setPadding(0, dp(10), 0, 0);
+        box.addView(userText);
+
+        replyText = centeredText(15, Color.rgb(241, 245, 249));
+        replyText.setPadding(0, dp(6), 0, 0);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(replyText);
+        LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(96));
+        box.addView(scroll, scrollParams);
+
+        loginBox = buildLoginBox();
+        box.addView(loginBox);
+
+        TextView hint = centeredText(11, Color.rgb(100, 116, 139));
+        hint.setText("Toque no orbe para interromper ou voltar a ouvir. "
+                + "Deslize para baixo ou toque fora para fechar.");
+        hint.setPadding(0, dp(12), 0, 0);
+        box.addView(hint);
+
+        FrameLayout.LayoutParams sheetParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM);
+        root.addView(sheet, sheetParams);
+        return root;
+    }
+
+    private LinearLayout buildLoginBox() {
+        LinearLayout login = new LinearLayout(this);
+        login.setOrientation(LinearLayout.VERTICAL);
+        login.setVisibility(View.GONE);
+
+        TextView info = centeredText(13, Color.rgb(203, 213, 225));
+        info.setText("Conecte o painel à sua conta (só uma vez): abra a "
+                + "NemoAI, gere o código de conexão, copie e cole aqui.");
+        info.setPadding(0, dp(8), 0, dp(10));
+        login.addView(info);
+
+        codeInput = new EditText(this);
+        codeInput.setHint("Cole o código aqui");
+        codeInput.setHintTextColor(Color.rgb(100, 116, 139));
+        codeInput.setTextColor(Color.WHITE);
+        codeInput.setTextSize(12);
+        codeInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        GradientDrawable inputBg = new GradientDrawable();
+        inputBg.setColor(Color.rgb(9, 11, 16));
+        inputBg.setCornerRadius(dp(14));
+        inputBg.setStroke(dp(1), Color.rgb(51, 65, 85));
+        codeInput.setBackground(inputBg);
+        codeInput.setPadding(dp(14), dp(12), dp(14), dp(12));
+        login.addView(codeInput);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(10), 0, 0);
+        Button paste = pillButton("Colar código");
+        paste.setOnClickListener(v -> pasteCode());
+        Button connect = pillButton("Conectar");
+        connect.setOnClickListener(v -> connectWithCode());
+        Button openApp = pillButton("Gerar código");
+        openApp.setOnClickListener(v -> openPairingPage());
+        row.addView(paste, weightParams());
+        row.addView(connect, weightParams());
+        row.addView(openApp, weightParams());
+        login.addView(row);
+        return login;
+    }
+
+    private LinearLayout.LayoutParams weightParams() {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        p.setMargins(dp(4), 0, dp(4), 0);
+        return p;
+    }
+
+    private Button pillButton(String label) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setTextColor(Color.rgb(226, 232, 240));
+        button.setTextSize(13);
+        button.setAllCaps(false);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.rgb(30, 41, 59));
+        bg.setCornerRadius(dp(999));
+        bg.setStroke(dp(1), Color.rgb(71, 85, 105));
+        button.setBackground(bg);
+        button.setPadding(dp(16), dp(8), dp(16), dp(8));
+        return button;
+    }
+
+    private TextView centeredText(int sizeSp, int color) {
+        TextView text = new TextView(this);
+        text.setTextSize(sizeSp);
+        text.setTextColor(color);
+        text.setGravity(Gravity.CENTER);
+        return text;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private void animateSheetIn() {
+        sheet.post(() -> {
+            sheet.setTranslationY(sheet.getHeight());
+            sheet.animate().translationY(0f).setDuration(260).start();
+        });
+    }
+
+    // ---------- Fluxo da conversa ----------
+
+    private void startFlow() {
+        if (token == null || token.isEmpty()) {
+            showLogin("Conecte o painel para falar com o Jarvis");
+            return;
+        }
+        loginBox.setVisibility(View.GONE);
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            setStatus("Preciso do microfone para ouvir você");
+            requestPermissions(
+                    new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+            return;
+        }
+        startListening();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+            int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == REQ_MIC
+                && results.length > 0
+                && results[0] == PackageManager.PERMISSION_GRANTED) {
+            startListening();
+        } else if (requestCode == REQ_MIC) {
+            setStatus("Sem microfone não consigo ouvir. Toque no orbe para tentar de novo.");
+            orb.setState(JarvisOrbView.STATE_IDLE);
+        }
+    }
+
+    private void onOrbTap() {
+        if (speaking) {
+            stopSpeaking();
+            startListening();
+        } else if (listening) {
+            stopListening();
+            setStatus("Toque no orbe para falar");
+            orb.setState(JarvisOrbView.STATE_IDLE);
+        } else if (!thinking) {
+            startFlow();
+        }
+    }
+
+    private void startListening() {
+        if (closed || listening || speaking || thinking) return;
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            setStatus("Reconhecimento de voz não disponível neste aparelho.");
+            orb.setState(JarvisOrbView.STATE_IDLE);
+            return;
+        }
+        if (recognizer == null) {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            recognizer.setRecognitionListener(new RecognitionListener() {
+                @Override public void onReadyForSpeech(Bundle params) {
+                    listening = true;
+                    setStatus("Ouvindo... pode falar");
+                    orb.setState(JarvisOrbView.STATE_LISTENING);
+                }
+                @Override public void onBeginningOfSpeech() {}
+                @Override public void onRmsChanged(float rmsdB) {}
+                @Override public void onBufferReceived(byte[] buffer) {}
+                @Override public void onEndOfSpeech() {
+                    listening = false;
+                }
+                @Override public void onError(int error) {
+                    listening = false;
+                    if (closed || speaking || thinking) return;
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH
+                            || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        setStatus("Não ouvi nada. Toque no orbe e fale de novo.");
+                    } else if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                        setStatus("Preciso do microfone para ouvir você");
+                    } else {
+                        setStatus("Tive um probleminha para ouvir. Toque no orbe.");
+                    }
+                    orb.setState(JarvisOrbView.STATE_IDLE);
+                }
+                @Override public void onResults(Bundle results) {
+                    listening = false;
+                    ArrayList<String> heard = results.getStringArrayList(
+                            SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (heard == null || heard.isEmpty()
+                            || heard.get(0).trim().isEmpty()) {
+                        setStatus("Não ouvi nada. Toque no orbe e fale de novo.");
+                        orb.setState(JarvisOrbView.STATE_IDLE);
+                        return;
+                    }
+                    askJarvis(heard.get(0).trim());
+                }
+                @Override public void onPartialResults(Bundle partial) {
+                    ArrayList<String> heard = partial.getStringArrayList(
+                            SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (heard != null && !heard.isEmpty()) {
+                        userText.setText(heard.get(0));
+                    }
+                }
+                @Override public void onEvent(int eventType, Bundle params) {}
+            });
+        }
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR");
+        intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        try {
+            recognizer.startListening(intent);
+            listening = true;
+            setStatus("Ouvindo... pode falar");
+            orb.setState(JarvisOrbView.STATE_LISTENING);
+        } catch (Exception e) {
+            listening = false;
+            setStatus("Tive um probleminha para ouvir. Toque no orbe.");
+            orb.setState(JarvisOrbView.STATE_IDLE);
+        }
+    }
+
+    private void stopListening() {
+        listening = false;
+        if (recognizer != null) {
+            try { recognizer.cancel(); } catch (Exception ignored) {}
+        }
+    }
+
+    private void askJarvis(String message) {
+        userText.setText(message);
+        if (isStopCommand(message)) {
+            setStatus("Toque no orbe para falar");
+            orb.setState(JarvisOrbView.STATE_IDLE);
+            return;
+        }
+        thinking = true;
+        setStatus("Pensando...");
+        orb.setState(JarvisOrbView.STATE_THINKING);
+        history.add(new String[]{"user", message});
+        List<String[]> snapshot = new ArrayList<>(history);
+        io.execute(() -> {
+            try {
+                String reply = JarvisApi.chat(token, message, snapshot);
+                history.add(new String[]{"assistant", reply});
+                if (history.size() > 12) {
+                    history.subList(0, history.size() - 12).clear();
+                }
+                main.post(() -> {
+                    thinking = false;
+                    if (closed) return;
+                    replyText.setText(cleanForDisplay(reply));
+                    speak(reply);
+                });
+            } catch (JarvisApi.ApiException e) {
+                main.post(() -> {
+                    thinking = false;
+                    if (closed) return;
+                    if (e.status == 401) {
+                        JarvisTokenStore.clear(this);
+                        token = null;
+                        showLogin("Sua conexão expirou. Gere um código novo e cole aqui.");
+                    } else {
+                        setStatus("Tive um probleminha para responder. Toque no orbe.");
+                        orb.setState(JarvisOrbView.STATE_IDLE);
+                    }
+                });
+            } catch (Exception e) {
+                main.post(() -> {
+                    thinking = false;
+                    if (closed) return;
+                    setStatus("Sem conexão agora. Toque no orbe para tentar de novo.");
+                    orb.setState(JarvisOrbView.STATE_IDLE);
+                });
+            }
+        });
+    }
+
+    private boolean isStopCommand(String message) {
+        String clean = message.toLowerCase(Locale.ROOT).trim()
+                .replaceAll("[.!?]+$", "");
+        return clean.equals("parar") || clean.equals("para")
+                || clean.equals("chega") || clean.equals("silêncio")
+                || clean.equals("silencio");
+    }
+
+    // ---------- Voz Jarvis ----------
+
+    private void speak(String reply) {
+        String spoken = cleanForSpeech(reply);
+        if (spoken.isEmpty()) {
+            startListening();
+            return;
+        }
+        speaking = true;
+        setStatus("Falando...");
+        orb.setState(JarvisOrbView.STATE_SPEAKING);
+        io.execute(() -> {
+            try {
+                byte[] mp3 = JarvisApi.tts(token, spoken);
+                main.post(() -> playMp3(mp3, spoken));
+            } catch (JarvisApi.ApiException e) {
+                main.post(() -> {
+                    if (e.status == 401) {
+                        JarvisTokenStore.clear(this);
+                        token = null;
+                        speaking = false;
+                        showLogin("Sua conexão expirou. Gere um código novo e cole aqui.");
+                    } else {
+                        speakWithDeviceVoice(spoken);
+                    }
+                });
+            } catch (Exception e) {
+                main.post(() -> speakWithDeviceVoice(spoken));
+            }
+        });
+    }
+
+    private void playMp3(byte[] mp3, String spokenFallback) {
+        if (closed) return;
+        try {
+            File file = new File(getCacheDir(), "jarvis-painel.mp3");
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                out.write(mp3);
+            }
+            stopPlayer();
+            player = new MediaPlayer();
+            player.setDataSource(file.getAbsolutePath());
+            player.setOnCompletionListener(mp -> onSpeechDone());
+            player.setOnErrorListener((mp, what, extra) -> {
+                speakWithDeviceVoice(spokenFallback);
+                return true;
+            });
+            player.prepare();
+            player.start();
+        } catch (Exception e) {
+            speakWithDeviceVoice(spokenFallback);
+        }
+    }
+
+    /** Reserva: voz do aparelho, só pt-BR (nunca português de Portugal). */
+    private void speakWithDeviceVoice(String text) {
+        if (closed) return;
+        if (deviceTts == null) {
+            deviceTts = new TextToSpeech(this, status -> {
+                if (status == TextToSpeech.SUCCESS && pickBrazilianVoice()) {
+                    utterDevice(text);
+                } else {
+                    onSpeechDone();
+                }
+            });
+        } else if (pickBrazilianVoice()) {
+            utterDevice(text);
+        } else {
+            onSpeechDone();
+        }
+    }
+
+    private boolean pickBrazilianVoice() {
+        try {
+            Voice best = null;
+            for (Voice voice : deviceTts.getVoices()) {
+                Locale locale = voice.getLocale();
+                if (locale == null) continue;
+                String lang = locale.getLanguage().toLowerCase(Locale.ROOT);
+                String country = locale.getCountry().toUpperCase(Locale.ROOT);
+                if (!lang.equals("pt") || !country.equals("BR")) continue;
+                if (best == null || voice.getQuality() > best.getQuality()) {
+                    best = voice;
+                }
+            }
+            if (best != null) {
+                deviceTts.setVoice(best);
+                deviceTts.setLanguage(new Locale("pt", "BR"));
+                return true;
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private void utterDevice(String text) {
+        deviceTts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+            @Override public void onStart(String id) {}
+            @Override public void onDone(String id) {
+                main.post(() -> onSpeechDone());
+            }
+            @Override public void onError(String id) {
+                main.post(() -> onSpeechDone());
+            }
+        });
+        deviceTts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis-painel");
+    }
+
+    private void onSpeechDone() {
+        speaking = false;
+        if (closed) return;
+        // Conversa contínua: terminou de falar, volta a ouvir.
+        startListening();
+    }
+
+    private void stopSpeaking() {
+        speaking = false;
+        stopPlayer();
+        if (deviceTts != null) {
+            try { deviceTts.stop(); } catch (Exception ignored) {}
+        }
+    }
+
+    private void stopPlayer() {
+        if (player != null) {
+            try { player.stop(); } catch (Exception ignored) {}
+            try { player.release(); } catch (Exception ignored) {}
+            player = null;
+        }
+    }
+
+    private String cleanForDisplay(String reply) {
+        return reply.replaceAll("[*_`#>]", "").trim();
+    }
+
+    private String cleanForSpeech(String reply) {
+        String text = reply
+                .replaceAll("https?://\\S+", "")
+                .replaceAll("[*_`#>|]", "")
+                .replaceAll("\\s+", " ")
+                .trim();
+        if (text.length() > 700) text = text.substring(0, 700);
+        return text;
+    }
+
+    // ---------- Conexão (código gerado no site) ----------
+
+    private void showLogin(String message) {
+        stopListening();
+        setStatus(message);
+        orb.setState(JarvisOrbView.STATE_IDLE);
+        loginBox.setVisibility(View.VISIBLE);
+    }
+
+    private void pasteCode() {
+        ClipboardManager clipboard =
+                (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        ClipData clip = clipboard != null ? clipboard.getPrimaryClip() : null;
+        if (clip != null && clip.getItemCount() > 0) {
+            CharSequence text = clip.getItemAt(0).coerceToText(this);
+            if (text != null) codeInput.setText(text.toString().trim());
+        }
+    }
+
+    private void connectWithCode() {
+        String code = codeInput.getText().toString().trim();
+        if (code.isEmpty()) {
+            setStatus("Cole o código gerado na NemoAI primeiro.");
+            return;
+        }
+        setStatus("Conectando...");
+        io.execute(() -> {
+            boolean ok = JarvisApi.verifyToken(code);
+            main.post(() -> {
+                if (closed) return;
+                if (ok) {
+                    token = code;
+                    JarvisTokenStore.save(this, code);
+                    loginBox.setVisibility(View.GONE);
+                    startFlow();
+                } else {
+                    setStatus("Código inválido ou expirado. Gere um novo na NemoAI.");
+                }
+            });
+        });
+    }
+
+    private void openPairingPage() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW,
+                    Uri.parse(JarvisApi.BASE + "/?app=1&painel=1"));
+            intent.setClassName(getPackageName(),
+                    "com.google.androidbrowserhelper.trusted.LauncherActivity");
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception ignored) {
+        }
+    }
+
+    // ---------- Ciclo de vida ----------
+
+    private void setStatus(String text) {
+        statusText.setText(text);
+    }
+
+    private void closePanel() {
+        if (closed) return;
+        closed = true;
+        stopListening();
+        stopSpeaking();
+        sheet.animate().translationY(sheet.getHeight())
+                .setDuration(200)
+                .withEndAction(this::finish)
+                .start();
+    }
+
+    @Override
+    public void onBackPressed() {
+        closePanel();
+    }
+
+    @Override
+    protected void onDestroy() {
+        closed = true;
+        stopListening();
+        stopSpeaking();
+        if (recognizer != null) {
+            try { recognizer.destroy(); } catch (Exception ignored) {}
+            recognizer = null;
+        }
+        if (deviceTts != null) {
+            try { deviceTts.shutdown(); } catch (Exception ignored) {}
+            deviceTts = null;
+        }
+        io.shutdownNow();
+        super.onDestroy();
+    }
+}
